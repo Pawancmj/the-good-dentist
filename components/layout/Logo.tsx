@@ -1,3 +1,4 @@
+import Image from "next/image";
 import Link from "next/link";
 
 import { CLINIC_NAME } from "@/lib/constants";
@@ -6,16 +7,17 @@ import { cn } from "@/lib/utils";
 /**
  * Official The Good Dentist logo assets.
  *
- * `LOGO_SRC` is the single swap point for the brand mark. The current file is a
- * vector stand-in traced from the supplied logo. To drop in the real artwork,
- * copy it to `public/images/branding/the-good-dentist-logo.png` (or `.webp`)
- * and update the path below — nothing else in the app needs to change.
+ * `LOGO_SRC` is the single swap point for the brand mark. The current file is
+ * the official square artwork supplied by the client
+ * (`public/images/logo.jpeg`, 1600×1600): it carries the tooth mark, the
+ * "The Good Dentist" wordmark and the "Rooted in care." tagline inside the
+ * image, so no separate text elements are rendered next to it.
  *
- * The full square logo (frame + tagline) stays available at
+ * The vector square logo stays available at
  * `public/images/branding/the-good-dentist-logo.svg` for print, social cards
- * and future dashboard use.
+ * and the admin shell.
  */
-export const LOGO_SRC = "/images/branding/the-good-dentist-logo-horizontal.svg";
+export const LOGO_SRC = "/images/logo.jpeg";
 export const LOGO_SQUARE_SRC = "/images/branding/the-good-dentist-logo.svg";
 
 type LogoProps = {
@@ -32,21 +34,18 @@ export function Logo({ className, href = "/" }: LogoProps) {
       className={cn("group flex items-center", className)}
     >
       {/*
-        Official logo — rendered at a fixed height so the original aspect ratio
-        is always preserved. `object-contain` guarantees no stretching or
-        cropping; the link's aria-label carries the accessible name.
-
-        Plain `<img>` on purpose: `next/image` refuses SVGs unless they are
-        listed in `images.dangerouslyAllowSVG`, and this asset must stay a
-        byte-exact copy of the official logo.
+        Official logo — rendered at a fixed height so the original 1:1 aspect
+        ratio is always preserved. `object-contain` guarantees no stretching or
+        cropping; `priority` keeps the eager loading the plain `<img>` had.
       */}
-      {/* eslint-disable-next-line @next/next/no-img-element -- SVG logo; see note above */}
-      <img
+      <Image
         src={LOGO_SRC}
-        alt=""
-        aria-hidden="true"
-        height={44}
-        className="h-9 w-auto max-w-[9.5rem] object-contain object-left transition-transform duration-300 group-hover:-translate-y-0.5 sm:h-11 sm:max-w-[11rem]"
+        alt="The Good Dentist Logo"
+        width={1600}
+        height={1600}
+        priority
+        sizes="(min-width: 640px) 56px, 48px"
+        className="h-12 w-auto object-contain object-left transition-transform duration-300 group-hover:-translate-y-0.5 sm:h-14"
       />
     </Link>
   );
