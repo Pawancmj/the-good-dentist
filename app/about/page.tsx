@@ -77,9 +77,9 @@ export default function AboutPage() {
           <Reveal delay={120}>
             <Image
               src={CLINIC_IMAGES.aboutClinic}
-              alt="Stock photo of a healthcare team, used as a temporary stand-in for the patient-care environment at The Good Dentist"
-              width={960}
-              height={640}
+              alt="Reception desk at The Good Dentist with fresh flowers and a laptop"
+              width={1600}
+              height={1200}
               sizes="(min-width: 1024px) 48vw, 100vw"
               loading="lazy"
               className="h-auto w-full rounded-[1.75rem] border border-line shadow-soft"

@@ -50,9 +50,9 @@ export function WhyChooseUs() {
         <Reveal className="relative">
           <Image
             src={CLINIC_IMAGES.whyChooseUs}
-            alt="Stock photo of a calm, minimal interior used as a temporary stand-in for The Good Dentist clinic environment"
-            width={960}
-            height={640}
+            alt="Framed professional certificates displayed on the wall of The Good Dentist clinic"
+            width={1600}
+            height={1200}
             sizes="(min-width: 1024px) 48vw, 100vw"
             loading="lazy"
             className="h-auto w-full rounded-[1.75rem] border border-primary/10 shadow-soft"

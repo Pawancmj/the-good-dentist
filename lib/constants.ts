@@ -94,14 +94,14 @@ export const CLINIC_DIRECTIONS_URL = `https://www.google.com/maps/dir/?api=1&des
 )}`;
 
 /**
- * Temporary stock photography (CC0 / free-license). Replace with real clinic
- * photography when the client supplies it. Sources & licenses are listed in
- * `public/images/IMAGE_SOURCES.md`.
+ * Clinic photography: real photographs of The Good Dentist (supplied by the
+ * clinic) for the hero, Why Choose Us and About sections. Remaining stock
+ * photos are documented in `public/images/IMAGE_SOURCES.md`.
  */
 export const CLINIC_IMAGES = {
-  hero: "/images/hero/hero-treatment-room.jpg",
-  whyChooseUs: "/images/about/about-interior.jpg",
-  aboutClinic: "/images/about/about-care.jpg",
+  hero: "/images/gallery/WhatsApp Image 2026-12-11 at 12.55.48 PM.jpeg",
+  whyChooseUs: "/images/gallery/WhatsApp Image 2026-12-11 at 12.55.50 PM (2).jpeg",
+  aboutClinic: "/images/gallery/WhatsApp Image 2026-12-11 at 12.55.51 PM (2).jpeg",
   mapPlaceholder: "/images/map-placeholder.svg",
 } as const;
 
