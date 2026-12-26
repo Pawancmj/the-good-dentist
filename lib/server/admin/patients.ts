@@ -25,6 +25,9 @@ export { AdminError };
 
 /** Most recent N appointments rendered in the profile. */
 const APPOINTMENTS_CAP = 100;
+
+/** Visit records (DentalRecord) returned on the profile; newest first. */
+const VISITS_CAP = 100;
 /** Most recent N clinical notes rendered in the profile. */
 const NOTES_CAP = 50;
 
@@ -69,6 +72,25 @@ export type AdminClinicalNote = {
   author: string | null;
 };
 
+/** One visit record (DentalRecord) on the patient profile. */
+export type AdminPatientVisit = {
+  id: string;
+  /** Clinic-local treatment date (`YYYY-MM-DD`), newest first. */
+  treatmentDate: string;
+  chiefComplaints: string | null;
+  diagnosis: string;
+  treatmentPlan: string | null;
+  treatmentDetails: string;
+  clinicalNotes: string | null;
+  /** Author's display name; null when the staff account was deleted. */
+  author: string | null;
+  /** Files attached to this visit (AVAILABLE images drive the gallery). */
+  fileCount: number;
+  availableFileCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type AdminPatientProfile = {
   /** IANA clinic timezone — all date rendering uses this, never the browser. */
   timezone: string;
@@ -77,6 +99,14 @@ export type AdminPatientProfile = {
     fullName: string;
     phone: string;
     email: string | null;
+    address: string | null;
+    gender: "FEMALE" | "MALE" | "OTHER" | "PREFER_NOT_TO_SAY" | null;
+    /** `YYYY-MM-DD` (clinic-local calendar date) or null when not recorded. */
+    dateOfBirth: string | null;
+    /** Reminder consent — UNKNOWN fails closed (no message is ever sent). */
+    messagingConsent: "UNKNOWN" | "GRANTED" | "DENIED";
+    /** When staff recorded the current decision; null while UNKNOWN. */
+    messagingConsentAt: string | null;
     createdAt: string;
     updatedAt: string;
     appointmentCount: number;
@@ -88,6 +118,9 @@ export type AdminPatientProfile = {
   /** ADMIN only — `null` (never content) for limited STAFF views. */
   clinicalNotes: AdminClinicalNote[] | null;
   clinicalNotesTotal: number | null;
+  /** ADMIN only — visit records, newest first (null for STAFF views). */
+  dentalRecords: AdminPatientVisit[] | null;
+  dentalRecordsTotal: number | null;
   /** Server-computed UI affordances; the API re-checks them anyway. */
   permissions: { canEdit: boolean; canAddNotes: boolean };
 };
@@ -117,6 +150,16 @@ function searchWhere(term: string): Prisma.PatientWhereInput[] {
 /** `Ravi   Kumar` → `Ravi Kumar` (same normalisation the booking flow uses). */
 function normalizeName(value: string): string {
   return value.trim().replace(/\s+/g, " ");
+}
+
+/** DATE column → `YYYY-MM-DD` (never a locale-rendered string). */
+function dateKeyOf(value: Date): string {
+  return value.toISOString().slice(0, 10);
+}
+
+/** `YYYY-MM-DD` → the UTC midnight instant Prisma stores for a DATE. */
+function dateOfKey(dateKey: string): Date {
+  return new Date(`${dateKey}T00:00:00.000Z`);
 }
 
 const LIST_SELECT = {
@@ -211,6 +254,11 @@ export async function getAdminPatient(
       fullName: true,
       phone: true,
       email: true,
+      address: true,
+      gender: true,
+      dateOfBirth: true,
+      messagingConsent: true,
+      messagingConsentAt: true,
       createdAt: true,
       updatedAt: true,
       _count: { select: { appointments: true } },
@@ -218,7 +266,8 @@ export async function getAdminPatient(
   });
   if (!patient) throw new AdminError("NOT_FOUND", "Patient not found.");
 
-  const [config, appointments, treatmentGroups, services, notes, notesTotal] = await Promise.all([
+  const [config, appointments, treatmentGroups, services, notes, notesTotal, visits, visitsTotal] =
+    await Promise.all([
     prisma.clinicConfig.findUnique({ where: { id: "singleton" }, select: { timezone: true } }),
     prisma.appointment.findMany({
       where: { patientId: id },
@@ -232,6 +281,18 @@ export async function getAdminPatient(
         source: true,
         service: { select: { slug: true, name: true } },
         doctor: { select: { slug: true, name: true } },
+        /** Latest reminder row (Phase E) — status evidence, never message content. */
+        reminders: {
+          orderBy: { scheduledDate: "desc" },
+          take: 1,
+          select: {
+            status: true,
+            scheduledDate: true,
+            sentAt: true,
+            provider: true,
+            failureReason: true,
+          },
+        },
       },
     }),
     prisma.appointment.groupBy({
@@ -260,6 +321,31 @@ export async function getAdminPatient(
     includeNotes
       ? prisma.clinicalNote.count({ where: { patientId: id } })
       : Promise.resolve(null),
+    includeNotes
+      ? prisma.dentalRecord.findMany({
+          where: { patientId: id, deletedAt: null },
+          // Newest visit first; same-day records keep a stable order.
+          orderBy: [{ treatmentDate: "desc" }, { createdAt: "desc" }, { id: "asc" }],
+          take: VISITS_CAP,
+          select: {
+            id: true,
+            treatmentDate: true,
+            chiefComplaints: true,
+            diagnosis: true,
+            treatmentPlan: true,
+            treatmentDetails: true,
+            clinicalNotes: true,
+            createdAt: true,
+            updatedAt: true,
+            author: { select: { fullName: true } },
+            _count: { select: { files: true } },
+            files: { where: { status: "AVAILABLE" }, select: { id: true } },
+          },
+        })
+      : Promise.resolve(null),
+    includeNotes
+      ? prisma.dentalRecord.count({ where: { patientId: id, deletedAt: null } })
+      : Promise.resolve(null),
   ]);
 
   if (!config) {
@@ -287,6 +373,11 @@ export async function getAdminPatient(
       fullName: patient.fullName,
       phone: patient.phone,
       email: patient.email,
+      address: patient.address,
+      gender: patient.gender,
+      dateOfBirth: patient.dateOfBirth ? dateKeyOf(patient.dateOfBirth) : null,
+      messagingConsent: patient.messagingConsent as AdminPatientProfile["patient"]["messagingConsent"],
+      messagingConsentAt: patient.messagingConsentAt?.toISOString() ?? null,
       createdAt: patient.createdAt.toISOString(),
       updatedAt: patient.updatedAt.toISOString(),
       appointmentCount: patient._count.appointments,
@@ -299,6 +390,15 @@ export async function getAdminPatient(
       source: row.source as AdminPatientAppointment["source"],
       service: row.service,
       doctor: row.doctor,
+      reminder: row.reminders[0]
+        ? {
+            status: row.reminders[0].status,
+            scheduledDate: row.reminders[0].scheduledDate,
+            sentAt: row.reminders[0].sentAt?.toISOString() ?? null,
+            provider: row.reminders[0].provider,
+            failureReason: row.reminders[0].failureReason,
+          }
+        : null,
     })),
     treatments,
     clinicalNotes:
@@ -309,6 +409,22 @@ export async function getAdminPatient(
         author: note.staff?.fullName ?? null,
       })) ?? null,
     clinicalNotesTotal: notesTotal,
+    dentalRecords:
+      visits?.map((visit) => ({
+        id: visit.id,
+        treatmentDate: dateKeyOf(visit.treatmentDate),
+        chiefComplaints: visit.chiefComplaints,
+        diagnosis: visit.diagnosis,
+        treatmentPlan: visit.treatmentPlan,
+        treatmentDetails: visit.treatmentDetails,
+        clinicalNotes: visit.clinicalNotes,
+        author: visit.author?.fullName ?? null,
+        fileCount: visit._count.files,
+        availableFileCount: visit.files.length,
+        createdAt: visit.createdAt.toISOString(),
+        updatedAt: visit.updatedAt.toISOString(),
+      })) ?? null,
+    dentalRecordsTotal: visitsTotal,
     permissions: { canEdit: includeNotes, canAddNotes: includeNotes },
   };
 }
@@ -319,7 +435,14 @@ export async function getAdminPatient(
  * duplicate rejection: identity is never matched on phone alone.
  */
 export async function createAdminPatient(
-  input: { fullName: string; phone: string; email?: string },
+  input: {
+    fullName: string;
+    phone: string;
+    email?: string;
+    address?: string;
+    gender?: "FEMALE" | "MALE" | "OTHER" | "PREFER_NOT_TO_SAY";
+    dateOfBirth?: string;
+  },
   staffId: string,
 ): Promise<AdminPatientListItem> {
   const prisma = requirePrisma();
@@ -327,7 +450,14 @@ export async function createAdminPatient(
 
   const created = await prisma.$transaction(async (tx) => {
     const patient = await tx.patient.create({
-      data: { fullName, phone: input.phone, email: input.email },
+      data: {
+        fullName,
+        phone: input.phone,
+        email: input.email,
+        address: input.address?.trim() || null,
+        gender: input.gender,
+        dateOfBirth: input.dateOfBirth ? dateOfKey(input.dateOfBirth) : null,
+      },
     });
     await tx.auditLog.create({
       data: {
@@ -363,7 +493,16 @@ export async function updateAdminPatient(
 ): Promise<AdminPatientListItem> {
   const prisma = requirePrisma();
 
-  const data: { fullName?: string; phone?: string; email?: string | null } = {};
+  const data: {
+    fullName?: string;
+    phone?: string;
+    email?: string | null;
+    address?: string | null;
+    gender?: "FEMALE" | "MALE" | "OTHER" | "PREFER_NOT_TO_SAY" | null;
+    dateOfBirth?: Date | null;
+    messagingConsent?: "UNKNOWN" | "GRANTED" | "DENIED";
+    messagingConsentAt?: Date;
+  } = {};
   const fields: string[] = [];
   if (input.fullName !== undefined) {
     data.fullName = normalizeName(input.fullName);
@@ -377,13 +516,38 @@ export async function updateAdminPatient(
     data.email = input.email;
     fields.push("email");
   }
-  if (fields.length === 0) {
+  if (input.address !== undefined) {
+    data.address = input.address?.trim() || null;
+    fields.push("address");
+  }
+  if (input.gender !== undefined) {
+    data.gender = input.gender;
+    fields.push("gender");
+  }
+  if (input.dateOfBirth !== undefined) {
+    data.dateOfBirth = input.dateOfBirth ? dateOfKey(input.dateOfBirth) : null;
+    fields.push("dateOfBirth");
+  }
+  if (fields.length === 0 && input.messagingConsent === undefined) {
     throw new AdminError("VALIDATION_ERROR", "Provide at least one field to update.");
   }
 
   return prisma.$transaction(async (tx) => {
-    const existing = await tx.patient.findUnique({ where: { id }, select: { id: true } });
+    const existing = await tx.patient.findUnique({
+      where: { id },
+      select: { id: true, messagingConsent: true },
+    });
     if (!existing) throw new AdminError("NOT_FOUND", "Patient not found.");
+
+    if (input.messagingConsent !== undefined) {
+      data.messagingConsent = input.messagingConsent;
+      // Stamp the decision ONLY when it actually changes — the timestamp
+      // is consent evidence ("recorded on"), not a last-touched marker.
+      if (existing.messagingConsent !== input.messagingConsent) {
+        data.messagingConsentAt = new Date();
+      }
+      fields.push("messagingConsent");
+    }
 
     await tx.patient.update({ where: { id }, data });
     await tx.auditLog.create({

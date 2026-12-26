@@ -1,17 +1,19 @@
 /**
- * Admin settings — read-only clinic configuration for GET /api/admin/settings.
+ * Admin settings — clinic configuration for GET /api/admin/settings.
  *
- * The Settings screen is deliberately READ-ONLY in Phase B: it surfaces the
- * signed-in staff profile plus the database-owned schedule rules (clinic
- * hours, slot interval, booking policy) so staff can see exactly what the
- * booking engine enforces. Nothing here writes — changing these values is a
- * future, separately-approved feature (and the seed owns them today).
+ * The Settings screen surfaces the signed-in staff profile plus the
+ * database-owned schedule rules (clinic hours, slot interval, booking
+ * policy) so staff can see exactly what the booking engine enforces.
+ * Schedule values remain READ-ONLY (the seed owns them); the one
+ * writable field is the Phase E reminder template — an ADMIN-only,
+ * audited update through `updateReminderTemplate` (PATCH).
  *
  * Returns `null` when no database is configured (route maps to 503).
  */
 
 import { getPrisma } from "../db";
 import type { SessionStaff } from "../auth";
+import { DEFAULT_REMINDER_TEMPLATE } from "../reminders/template";
 import { AdminError } from "./dashboard";
 
 export type AdminSettingsHours = {
@@ -38,6 +40,10 @@ export type AdminSettings = {
   bookingPolicy: "MANUAL_APPROVAL" | "AUTO_CONFIRM";
   /** All 7 weekdays, Sunday-first, straight from ClinicHour. */
   hours: AdminSettingsHours[];
+  /** Custom reminder template (Phase E); null = built-in default applies. */
+  reminderTemplate: string | null;
+  /** The built-in default text — shown when `reminderTemplate` is null. */
+  reminderTemplateDefault: string;
 };
 
 export async function getAdminSettings(
@@ -59,7 +65,14 @@ export async function getAdminSettings(
     }),
     prisma.clinicConfig.findUnique({
       where: { id: "singleton" },
-      include: { hours: { orderBy: { weekday: "asc" } } },
+      select: {
+        clinicName: true,
+        timezone: true,
+        slotIntervalMinutes: true,
+        bookingPolicy: true,
+        reminderTemplate: true,
+        hours: { orderBy: { weekday: "asc" } },
+      },
     }),
   ]);
 
@@ -82,6 +95,8 @@ export async function getAdminSettings(
     clinic: { name: config.clinicName, timezone: config.timezone },
     slotIntervalMinutes: config.slotIntervalMinutes,
     bookingPolicy: config.bookingPolicy as AdminSettings["bookingPolicy"],
+    reminderTemplate: config.reminderTemplate,
+    reminderTemplateDefault: DEFAULT_REMINDER_TEMPLATE,
     hours: config.hours.map((hour) => ({
       weekday: hour.weekday,
       closed: hour.closed,
@@ -91,4 +106,53 @@ export async function getAdminSettings(
       breakEndMinutes: hour.breakEndMinutes,
     })),
   };
+}
+
+/**
+ * Save the editable reminder message template (ADMIN, Phase E).
+ *
+ * `null` clears the custom template — the built-in default in
+ * lib/server/reminders/template.ts applies again. Validation (unknown
+ * placeholders, missing `{patientName}`/`{date}`/`{time}`) happens in
+ * zod before this is called; the audit row names the FIELD only, never
+ * the content (message text is not PII, but the audit trail is a summary).
+ */
+export async function updateReminderTemplate(
+  template: string | null,
+  staffId: string,
+): Promise<string | null> {
+  const prisma = getPrisma();
+  if (!prisma) {
+    throw new AdminError(
+      "SERVICE_UNAVAILABLE",
+      "Settings are temporarily unavailable — the database is not configured.",
+    );
+  }
+
+  const value = template && template.length > 0 ? template : null;
+
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.clinicConfig.findUnique({
+      where: { id: "singleton" },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new AdminError("SERVICE_UNAVAILABLE", "The clinic configuration is not seeded.");
+    }
+
+    await tx.clinicConfig.update({
+      where: { id: "singleton" },
+      data: { reminderTemplate: value },
+    });
+    await tx.auditLog.create({
+      data: {
+        staffId,
+        action: "settings.update",
+        entityType: "ClinicConfig",
+        entityId: "singleton",
+        metadata: { fields: ["reminderTemplate"], mode: value === null ? "default" : "custom" },
+      },
+    });
+    return value;
+  });
 }

@@ -30,6 +30,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { EditRecordDialog } from "@/components/admin/dental-records/EditRecordDialog";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/field";
 import {
   ApiClientError,
   completeDentalFile,
@@ -40,6 +41,7 @@ import {
   initDentalFile,
   type AdminDentalFile,
   type AdminDentalRecordDetail,
+  type DentalImageCategoryKey,
 } from "@/lib/client/admin";
 import { formatClinicDate, formatClinicDateKey } from "@/lib/client/format";
 
@@ -77,6 +79,14 @@ const STATUS_CLASSES: Record<AdminDentalFile["status"], string> = {
   DELETING: "bg-line-soft text-muted border-line",
 };
 
+const CATEGORY_LABELS: Record<DentalImageCategoryKey, string> = {
+  XRAY: "X-ray",
+  OPG: "OPG",
+  INTRAORAL: "Intraoral",
+  EXTRAORAL: "Extraoral",
+  OTHER: "Other",
+};
+
 export function DentalRecordDetailView({ recordId, role }: DentalRecordDetailViewProps) {
   const router = useRouter();
 
@@ -88,6 +98,8 @@ export function DentalRecordDetailView({ recordId, role }: DentalRecordDetailVie
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [pendingFileId, setPendingFileId] = useState<string | null>(null);
+  /** Gallery category applied to the NEXT upload (Phase C). */
+  const [uploadCategory, setUploadCategory] = useState<DentalImageCategoryKey>("OTHER");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const fetchKey = useMemo(() => JSON.stringify({ recordId, reloadToken }), [recordId, reloadToken]);
@@ -148,6 +160,7 @@ export function DentalRecordDetailView({ recordId, role }: DentalRecordDetailVie
         originalName: file.name.slice(0, 255),
         contentType: file.type,
         byteSize: file.size,
+        category: uploadCategory,
       });
       // 2. Bytes go DIRECTLY to the private bucket (signed headers).
       const put = await fetch(ticket.upload.url, {
@@ -408,19 +421,39 @@ export function DentalRecordDetailView({ recordId, role }: DentalRecordDetailVie
                 className="sr-only"
                 onChange={(event) => void handleFileSelected(event.target.files?.[0])}
               />
-              <Button
-                size="sm"
-                disabled={uploading}
-                aria-busy={uploading}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {uploading ? (
-                  <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-                ) : (
-                  <Upload aria-hidden="true" className="size-4" />
-                )}
-                {uploading ? "Uploading…" : "Upload image"}
-              </Button>
+              <div className="flex items-center gap-2">
+                <label htmlFor="upload-category" className="text-xs font-medium text-muted">
+                  Category
+                </label>
+                <Select
+                  id="upload-category"
+                  value={uploadCategory}
+                  onChange={(event) =>
+                    setUploadCategory(event.target.value as DentalImageCategoryKey)
+                  }
+                  className="w-36 py-1.5 text-xs"
+                  disabled={uploading}
+                >
+                  <option value="OTHER">Other</option>
+                  <option value="XRAY">X-ray</option>
+                  <option value="OPG">OPG</option>
+                  <option value="INTRAORAL">Intraoral</option>
+                  <option value="EXTRAORAL">Extraoral</option>
+                </Select>
+                <Button
+                  size="sm"
+                  disabled={uploading}
+                  aria-busy={uploading}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {uploading ? (
+                    <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
+                  ) : (
+                    <Upload aria-hidden="true" className="size-4" />
+                  )}
+                  {uploading ? "Uploading…" : "Upload image"}
+                </Button>
+              </div>
             </>
           ) : null}
         </div>
@@ -462,6 +495,12 @@ export function DentalRecordDetailView({ recordId, role }: DentalRecordDetailVie
                     {formatBytes(file.byteSize)} · {formatClinicDate(file.createdAt, timezone)}
                   </p>
                 </div>
+                <span
+                  className="rounded-full border border-line bg-line-soft px-2.5 py-0.5 text-[11px] font-semibold text-muted"
+                  title="Image category for the patient gallery"
+                >
+                  {CATEGORY_LABELS[file.category]}
+                </span>
                 <span
                   className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${STATUS_CLASSES[file.status]}`}
                 >

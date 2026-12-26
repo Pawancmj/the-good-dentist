@@ -9,6 +9,7 @@
 import { z } from "zod";
 
 import type { ApiFieldErrors } from "./api";
+import { REMINDER_PLACEHOLDERS } from "./reminders/template";
 
 /* ------------------------------------------------------------------ *
  * Building blocks
@@ -139,13 +140,38 @@ export const adminPatientsQuerySchema = z.object({
 
 export type AdminPatientsQuery = z.infer<typeof adminPatientsQuerySchema>;
 
-/** POST /api/admin/patients — same shape the booking flow already validates. */
-export const createPatientSchema = patientInputSchema;
+/** Gender values recorded on a patient profile — never inferred. */
+export const GENDER_VALUES = ["FEMALE", "MALE", "OTHER", "PREFER_NOT_TO_SAY"] as const;
+export const genderSchema = z.enum(GENDER_VALUES);
+export type GenderKey = z.infer<typeof genderSchema>;
+
+/**
+ * Messaging consent for appointment reminders (Phase E) — recorded by
+ * staff as an explicit decision, NEVER inferred. UNKNOWN is the default
+ * and reminders fail closed on it (see lib/server/reminders/run.ts).
+ */
+export const MESSAGING_CONSENT_VALUES = ["UNKNOWN", "GRANTED", "DENIED"] as const;
+export const messagingConsentSchema = z.enum(MESSAGING_CONSENT_VALUES);
+export type MessagingConsentKey = z.infer<typeof messagingConsentSchema>;
+
+/** POST /api/admin/patients — same shape the booking flow already validates,
+ *  plus the optional profile fields only staff may set (Phase B). */
+export const createPatientSchema = patientInputSchema.extend({
+  address: z
+    .string()
+    .trim()
+    .max(500, "Address is too long (500 characters max).")
+    .optional(),
+  gender: genderSchema.optional(),
+  /** Clinic-local calendar date (YYYY-MM-DD); stored as a DATE column. */
+  dateOfBirth: dateKeySchema.optional(),
+});
 
 /**
  * PATCH /api/admin/patients/[id] — partial update; at least one field must
  * be present. `email: ""` or `email: null` CLEARS the address; omitting the
- * key leaves it unchanged.
+ * key leaves it unchanged. The same clearing rule applies to address,
+ * gender and dateOfBirth (Phase B).
  */
 export const updatePatientSchema = z
   .object({
@@ -159,10 +185,27 @@ export const updatePatientSchema = z
       .transform((value) => (value === "" ? null : value))
       .nullable()
       .optional(),
+    address: z
+      .string()
+      .max(500, "Address is too long (500 characters max).")
+      .transform((value) => value.trim())
+      .transform((value) => (value === "" ? null : value))
+      .nullable()
+      .optional(),
+    gender: genderSchema.nullable().optional(),
+    dateOfBirth: dateKeySchema.nullable().optional(),
+    /** Explicit reminder-consent decision (Phase E); omit to leave as-is. */
+    messagingConsent: messagingConsentSchema.optional(),
   })
   .refine(
     (value) =>
-      value.fullName !== undefined || value.phone !== undefined || value.email !== undefined,
+      value.fullName !== undefined ||
+      value.phone !== undefined ||
+      value.email !== undefined ||
+      value.address !== undefined ||
+      value.gender !== undefined ||
+      value.dateOfBirth !== undefined ||
+      value.messagingConsent !== undefined,
     "Provide at least one field to update.",
   );
 
@@ -210,11 +253,21 @@ export const createDentalRecordSchema = z
   .object({
     patientId: z.string().trim().min(1, "Choose a patient.").max(100),
     treatmentDate: dateKeySchema,
+    chiefComplaints: z
+      .string()
+      .trim()
+      .max(10000, "Chief complaints are too long (10000 characters max).")
+      .optional(),
     diagnosis: z
       .string()
       .trim()
       .min(1, "Enter the diagnosis.")
       .max(500, "Diagnosis is too long (500 characters max)."),
+    treatmentPlan: z
+      .string()
+      .trim()
+      .max(20000, "Treatment plan is too long (20000 characters max).")
+      .optional(),
     treatmentDetails: z
       .string()
       .trim()
@@ -234,11 +287,23 @@ export type CreateDentalRecordInput = z.infer<typeof createDentalRecordSchema>;
 export const updateDentalRecordSchema = z
   .object({
     treatmentDate: dateKeySchema.optional(),
+    chiefComplaints: z
+      .string()
+      .trim()
+      .max(10000, "Chief complaints are too long (10000 characters max).")
+      .nullable()
+      .optional(),
     diagnosis: z
       .string()
       .trim()
       .min(1, "Enter the diagnosis.")
       .max(500, "Diagnosis is too long (500 characters max).")
+      .optional(),
+    treatmentPlan: z
+      .string()
+      .trim()
+      .max(20000, "Treatment plan is too long (20000 characters max).")
+      .nullable()
       .optional(),
     treatmentDetails: z
       .string()
@@ -250,19 +315,36 @@ export const updateDentalRecordSchema = z
       .string()
       .trim()
       .max(5000, "Notes are too long (5000 characters max).")
+      .nullable()
       .optional(),
   })
   .strict()
   .refine(
     (value) =>
       value.treatmentDate !== undefined ||
+      value.chiefComplaints !== undefined ||
       value.diagnosis !== undefined ||
+      value.treatmentPlan !== undefined ||
       value.treatmentDetails !== undefined ||
       value.clinicalNotes !== undefined,
     "Provide at least one field to update.",
   );
 
 export type UpdateDentalRecordInput = z.infer<typeof updateDentalRecordSchema>;
+
+/**
+ * Image category for the patient gallery (Phase C). Existing files keep
+ * the OTHER default; the value is only ever set at upload time.
+ */
+export const DENTAL_IMAGE_CATEGORIES = [
+  "XRAY",
+  "OPG",
+  "INTRAORAL",
+  "EXTRAORAL",
+  "OTHER",
+] as const;
+export const dentalImageCategorySchema = z.enum(DENTAL_IMAGE_CATEGORIES);
+export type DentalImageCategoryKey = z.infer<typeof dentalImageCategorySchema>;
 
 /**
  * POST /api/admin/dental-records/[id]/files — upload-init. The client
@@ -287,6 +369,8 @@ export const initDentalFileSchema = z
       .int("Size must be a whole number of bytes.")
       .min(1, "File is empty.")
       .max(10 * 1024 * 1024, "Files must be 10 MB or smaller."),
+    /** Gallery grouping (Phase C); omitted → OTHER. */
+    category: dentalImageCategorySchema.optional(),
   })
   .strict();
 
@@ -300,6 +384,233 @@ export type InitDentalFileInput = z.infer<typeof initDentalFileSchema>;
 export const completeDentalFileSchema = z.object({}).strict();
 
 export type CompleteDentalFileInput = z.infer<typeof completeDentalFileSchema>;
+
+/* ------------------------------------------------------------------ *
+ * Phase C — patient image gallery + lab work
+ * ------------------------------------------------------------------ */
+
+/**
+ * POST /api/admin/dental-records/files/urls — batch presigned GET URLs
+ * for the gallery. Caps the batch so one request can never mint an
+ * unbounded number of signed links; every issued URL is audited
+ * (`dentalfile.download`) individually, exactly like the single-file
+ * endpoint.
+ */
+export const galleryUrlBatchSchema = z
+  .object({
+    fileIds: z
+      .array(z.string().trim().min(1).max(100))
+      .min(1, "Provide at least one file id.")
+      .max(100, "Request at most 100 images at a time."),
+  })
+  .strict();
+
+export type GalleryUrlBatchInput = z.infer<typeof galleryUrlBatchSchema>;
+
+/** POST /api/admin/patients/[id]/lab-work — create a lab work order. */
+export const createLabWorkSchema = z
+  .object({
+    labName: z
+      .string()
+      .trim()
+      .min(1, "Enter the lab name.")
+      .max(200, "Lab name is too long (200 characters max)."),
+    labContact: z
+      .string()
+      .trim()
+      .max(200, "Lab contact is too long (200 characters max).")
+      .optional(),
+    instructions: z
+      .string()
+      .trim()
+      .min(1, "Enter the work instructions.")
+      .max(5000, "Instructions are too long (5000 characters max)."),
+    /** Date the work was sent (clinic-local calendar date). */
+    dateSent: dateKeySchema,
+    /** Expected completion date (clinic-local calendar date, optional). */
+    expectedDate: dateKeySchema.optional(),
+    /** Agreed cost in integer paise (₹1 = 100 paise) — never a float. */
+    costPaise: z
+      .number()
+      .int("Cost must be a whole number of paise.")
+      .min(0, "Cost cannot be negative.")
+      .max(100_000_000, "Cost is too large.")
+      .optional(),
+  })
+  .strict();
+
+export type CreateLabWorkInput = z.infer<typeof createLabWorkSchema>;
+
+export const LAB_WORK_STATUSES = ["PENDING", "IN_PROGRESS", "COMPLETED"] as const;
+export const labWorkStatusSchema = z.enum(LAB_WORK_STATUSES);
+export type LabWorkStatusKey = z.infer<typeof labWorkStatusSchema>;
+
+/**
+ * PATCH /api/admin/lab-work/[id] — edit fields and/or advance the status.
+ * A status change appends a LabWorkStatusChange row (the history is
+ * append-only); an empty patch is rejected.
+ */
+export const updateLabWorkSchema = z
+  .object({
+    status: labWorkStatusSchema.optional(),
+    /** Optional note recorded on the status-change history row. */
+    statusNote: z
+      .string()
+      .trim()
+      .max(1000, "Note is too long (1000 characters max).")
+      .optional(),
+    labName: z
+      .string()
+      .trim()
+      .min(1, "Enter the lab name.")
+      .max(200, "Lab name is too long (200 characters max).")
+      .optional(),
+    labContact: z
+      .string()
+      .trim()
+      .max(200, "Lab contact is too long (200 characters max).")
+      .nullable()
+      .optional(),
+    instructions: z
+      .string()
+      .trim()
+      .min(1, "Enter the work instructions.")
+      .max(5000, "Instructions are too long (5000 characters max).")
+      .optional(),
+    expectedDate: dateKeySchema.nullable().optional(),
+    costPaise: z
+      .number()
+      .int("Cost must be a whole number of paise.")
+      .min(0, "Cost cannot be negative.")
+      .max(100_000_000, "Cost is too large.")
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.status !== undefined ||
+      value.labName !== undefined ||
+      value.labContact !== undefined ||
+      value.instructions !== undefined ||
+      value.expectedDate !== undefined ||
+      value.costPaise !== undefined,
+    "Provide at least one field to update.",
+  );
+
+export type UpdateLabWorkInput = z.infer<typeof updateLabWorkSchema>;
+
+/* ------------------------------------------------------------------ *
+ * Phase D — invoices, payments, reports
+ * ------------------------------------------------------------------ */
+
+/** One invoice line. Money is integer paise; the TOTAL is never accepted
+ *  from the client — the server recomputes quantity × unitPricePaise. */
+export const invoiceLineSchema = z
+  .object({
+    description: z
+      .string()
+      .trim()
+      .min(1, "Enter a description.")
+      .max(500, "Description is too long (500 characters max)."),
+    quantity: z
+      .number()
+      .int("Quantity must be a whole number.")
+      .min(1, "Quantity must be at least 1.")
+      .max(10000, "Quantity is too large."),
+    unitPricePaise: z
+      .number()
+      .int("Unit price must be a whole number of paise.")
+      .min(0, "Unit price cannot be negative.")
+      .max(100_000_000, "Unit price is too large."),
+  })
+  .strict();
+
+export type InvoiceLineInput = z.infer<typeof invoiceLineSchema>;
+
+/** POST /api/admin/patients/[id]/invoices — create an invoice. */
+export const createInvoiceSchema = z
+  .object({
+    /** Issue date (clinic-local calendar date). */
+    invoiceDate: dateKeySchema,
+    notes: z
+      .string()
+      .trim()
+      .max(5000, "Notes are too long (5000 characters max).")
+      .nullable()
+      .optional(),
+    items: z
+      .array(invoiceLineSchema)
+      .min(1, "Add at least one line item.")
+      .max(100, "An invoice can have at most 100 line items."),
+  })
+  .strict();
+
+export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
+
+export const PAYMENT_METHODS = ["CASH", "UPI", "CARD", "BANK_TRANSFER", "OTHER"] as const;
+export const paymentMethodSchema = z.enum(PAYMENT_METHODS);
+export type PaymentMethodKey = z.infer<typeof paymentMethodSchema>;
+
+/** POST /api/admin/invoices/[id]/payments — record a payment (or a
+ *  correction of an earlier one; the original row is never edited). */
+export const recordPaymentSchema = z
+  .object({
+    amountPaise: z
+      .number()
+      .int("Amount must be a whole number of paise.")
+      .min(1, "Amount must be greater than zero.")
+      .max(100_000_000, "Amount is too large."),
+    /** Date the money was received (clinic-local calendar date). */
+    paidAt: dateKeySchema,
+    method: paymentMethodSchema,
+    note: z
+      .string()
+      .trim()
+      .max(1000, "Note is too long (1000 characters max).")
+      .optional(),
+    /** The payment this row CORRECTS — its original is voided, not edited. */
+    correctsId: z.string().trim().min(1).max(100).optional(),
+  })
+  .strict();
+
+export type RecordPaymentInput = z.infer<typeof recordPaymentSchema>;
+
+/** PATCH /api/admin/invoices/[id] — void the invoice and/or edit notes. */
+export const updateInvoiceSchema = z
+  .object({
+    action: z.literal("void").optional(),
+    notes: z
+      .string()
+      .trim()
+      .max(5000, "Notes are too long (5000 characters max).")
+      .nullable()
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (value) => value.action !== undefined || value.notes !== undefined,
+    "Provide at least one field to update.",
+  );
+
+export type UpdateInvoiceInput = z.infer<typeof updateInvoiceSchema>;
+
+/**
+ * GET /api/admin/reports — clinic report over a date range. Both bounds
+ * are clinic-local calendar dates; a missing `to` means "through today"
+ * and a missing `from` means "30 days back" (resolved server-side).
+ */
+export const reportsQuerySchema = z
+  .object({
+    from: dateKeySchema.optional(),
+    to: dateKeySchema.optional(),
+  })
+  .strict()
+  .refine(
+    (value) => !value.from || !value.to || value.from <= value.to,
+    "`from` must be on or before `to`.",
+  );
+
+export type ReportsQueryInput = z.infer<typeof reportsQuerySchema>;
 
 /**
  * POST /api/admin/dental-records/cleanup — a manual FULL run (Jobs A–D).
@@ -358,6 +669,48 @@ export const loginSchema = z.object({
   email: z.string().trim().max(200).regex(/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/, "Invalid email."),
   password: z.string().min(1, "Password is required.").max(200, "Password is too long."),
 });
+
+/* ------------------------------------------------------------------ *
+ * Phase E — appointment reminders
+ * ------------------------------------------------------------------ */
+
+const REMINDER_PLACEHOLDER_SET = new Set<string>(REMINDER_PLACEHOLDERS);
+const REQUIRED_TEMPLATE_TOKENS = ["{patientName}", "{date}", "{time}"];
+
+/**
+ * PATCH /api/admin/settings — the editable reminder template (ADMIN).
+ * `null` or `""` clears the custom template and reverts to the built-in
+ * default. Non-empty templates must use only known placeholders and must
+ * keep `{patientName}`, `{date}` and `{time}` — a reminder without them
+ * would reach a patient missing the essentials.
+ */
+export const updateReminderTemplateSchema = z
+  .object({
+    reminderTemplate: z
+      .string()
+      .max(2000, "Template is too long (2000 characters max).")
+      .transform((value) => value.trim())
+      .nullable(),
+  })
+  .refine(
+    (value) => {
+      if (!value.reminderTemplate) return true;
+      const tokens = [...value.reminderTemplate.matchAll(/\{(\w+)\}/g)].map(
+        (match) => `{${match[1]}}`,
+      );
+      return tokens.every((token) => REMINDER_PLACEHOLDER_SET.has(token));
+    },
+    "Template uses a placeholder that does not exist — check the allowed list.",
+  )
+  .refine(
+    (value) => {
+      if (!value.reminderTemplate) return true;
+      return REQUIRED_TEMPLATE_TOKENS.every((token) => value.reminderTemplate!.includes(token));
+    },
+    "A reminder must include {patientName}, {date} and {time}.",
+  );
+
+export type UpdateReminderTemplateInput = z.infer<typeof updateReminderTemplateSchema>;
 
 /* ------------------------------------------------------------------ *
  * Helpers

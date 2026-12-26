@@ -71,12 +71,20 @@ export function routeCtx(pathname: string): {
 
 /**
  * Wipes EVERY row the Phase D suites own, plus the booking/auth rows the
- * existing suites also wipe. Order respects foreign keys (children first);
- * R2KeyRegistry rows are permanent tombstones but still disposable on a
- * throwaway database. Clinic config / doctors / services are untouched.
+ * existing suites also wipe, plus the Phase C/D/E child tables (lab work,
+ * invoices, payments, reminders). Order respects foreign keys (children
+ * first); R2KeyRegistry rows are permanent tombstones but still disposable
+ * on a throwaway database. Clinic config / doctors / services are untouched.
  */
 export async function wipeAllData(prisma: {
   storageDeletionReceipt: { deleteMany: (args: object) => Promise<unknown> };
+  labWorkStatusChange: { deleteMany: (args: object) => Promise<unknown> };
+  labWork: { deleteMany: (args: object) => Promise<unknown> };
+  payment: { deleteMany: (args: object) => Promise<unknown> };
+  invoiceItem: { deleteMany: (args: object) => Promise<unknown> };
+  invoice: { deleteMany: (args: object) => Promise<unknown> };
+  invoiceCounter: { deleteMany: (args: object) => Promise<unknown> };
+  appointmentReminder: { deleteMany: (args: object) => Promise<unknown> };
   dentalFile: { deleteMany: (args: object) => Promise<unknown> };
   dentalRecord: { deleteMany: (args: object) => Promise<unknown> };
   r2KeyRegistry: { deleteMany: (args: object) => Promise<unknown> };
@@ -89,6 +97,13 @@ export async function wipeAllData(prisma: {
   staff: { deleteMany: (args: object) => Promise<unknown> };
 }): Promise<void> {
   await prisma.storageDeletionReceipt.deleteMany({});
+  await prisma.labWorkStatusChange.deleteMany({});
+  await prisma.labWork.deleteMany({});
+  await prisma.payment.deleteMany({});
+  await prisma.invoiceItem.deleteMany({});
+  await prisma.invoice.deleteMany({});
+  await prisma.invoiceCounter.deleteMany({});
+  await prisma.appointmentReminder.deleteMany({});
   await prisma.dentalFile.deleteMany({});
   await prisma.dentalRecord.deleteMany({});
   await prisma.r2KeyRegistry.deleteMany({});

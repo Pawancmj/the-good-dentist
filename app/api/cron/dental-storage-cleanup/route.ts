@@ -23,12 +23,11 @@
  * Responses are Cache-Control: no-store.
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
-
 import { NextRequest } from "next/server";
 
 import { handleRouteError, jsonError, jsonOk } from "@/lib/server/api";
 import { AdminError, runCleanup } from "@/lib/server/admin/dental-cleanup";
+import { bearerMatches } from "@/lib/server/cron";
 import { getCronSecret } from "@/lib/server/env";
 
 export const runtime = "nodejs";
@@ -37,20 +36,6 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 const NO_STORE = { headers: { "Cache-Control": "no-store" } };
-
-function bearerMatches(header: string | null, secret: string): boolean {
-  if (!header || !header.startsWith("Bearer ")) return false;
-  const provided = header.slice("Bearer ".length);
-  // F-9: hash BOTH sides to fixed-length digests before the constant-time
-  // compare — no length pre-check means no length oracle, and any bearer
-  // length (shorter or longer than the secret) is handled by the same path.
-  // Cryptographic equality of the digests implies equality of the inputs
-  // (SHA-256 preimage resistance). Fail-closed: any mismatch → false, and
-  // `getCronSecret()` still rejects unset/<32-char secrets in production.
-  const a = createHash("sha256").update(provided, "utf8").digest();
-  const b = createHash("sha256").update(secret, "utf8").digest();
-  return timingSafeEqual(a, b);
-}
 
 export async function GET(request: NextRequest) {
   const secret = getCronSecret();

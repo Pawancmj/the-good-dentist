@@ -463,6 +463,11 @@ describeDb("Admin patients + clinical notes (real PostgreSQL)", () => {
       fullName: "Asha Verma",
       phone: "9876543210",
       email: null,
+      address: null,
+      gender: null,
+      dateOfBirth: null,
+      messagingConsent: "UNKNOWN",
+      messagingConsentAt: null,
       createdAt: expect.any(String),
       updatedAt: expect.any(String),
       appointmentCount: 3,
@@ -489,6 +494,10 @@ describeDb("Admin patients + clinical notes (real PostgreSQL)", () => {
     expect(body.clinicalNotesTotal).toBe(1);
     expect(body.permissions).toEqual({ canEdit: true, canAddNotes: true });
 
+    // Visit records (Phase B): ADMIN sees them — none created in this suite.
+    expect(body.dentalRecords).toEqual([]);
+    expect(body.dentalRecordsTotal).toBe(0);
+
     const raw = JSON.stringify(body);
     expect(raw).not.toMatch(/password|scrypt\$|DATABASE_URL|SESSION_SECRET/i);
   });
@@ -504,6 +513,9 @@ describeDb("Admin patients + clinical notes (real PostgreSQL)", () => {
     const body = await response.json();
     expect(body.clinicalNotes).toBeNull();
     expect(body.clinicalNotesTotal).toBeNull();
+    // Visit records are stripped for STAFF too (content never sent).
+    expect(body.dentalRecords).toBeNull();
+    expect(body.dentalRecordsTotal).toBeNull();
     expect(body.permissions).toEqual({ canEdit: false, canAddNotes: false });
     // Limited view still carries what appointment management needs:
     expect(body.patient.fullName).toBe("Asha Verma");

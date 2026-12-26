@@ -123,3 +123,17 @@ export const FOOTER_QUICK_LINKS = [
 
 export const BOOK_APPOINTMENT_HREF = "/appointment";
 export const BOOK_APPOINTMENT_LABEL = "Book Appointment";
+
+/**
+ * Placeholders allowed in the appointment-reminder message template
+ * (Phase E). Shared by the server-side validator (zod) and the settings
+ * UI hint so the two can never drift apart.
+ */
+export const REMINDER_PLACEHOLDERS = [
+  "{patientName}",
+  "{clinicName}",
+  "{date}",
+  "{time}",
+  "{doctor}",
+  "{service}",
+] as const;

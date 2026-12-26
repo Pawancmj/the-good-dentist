@@ -1,16 +1,18 @@
 "use client";
 
 /**
- * Settings (Phase B) — READ-ONLY.
+ * Settings (Phase B/E).
  *
  * Shows the signed-in staff member's own profile plus the database-owned
  * rules the booking engine enforces: weekly clinic hours, appointment slot
- * interval and booking policy. There are no edit controls by design — these
- * values are seeded/owned server-side, and changing them is a separately
- * approved future feature.
+ * interval and booking policy. The schedule itself is READ-ONLY by design
+ * (the seed owns it); the one editable field is the Phase E appointment
+ * reminder template — ADMIN-only, saved through PATCH /api/admin/settings
+ * with server-side placeholder validation and an audit row.
  */
 
 import {
+  BellRing,
   CalendarDays,
   CircleAlert,
   Clock,
@@ -19,15 +21,18 @@ import {
   ShieldCheck,
   User,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { FieldError, FieldLabel, Textarea } from "@/components/ui/field";
 import {
   ApiClientError,
   fetchAdminSettings,
+  updateReminderTemplate,
   type AdminSettings,
 } from "@/lib/client/admin";
+import { REMINDER_PLACEHOLDERS } from "@/lib/constants";
 import {
   formatMinutesOfDay,
   initialsOf,
@@ -76,6 +81,55 @@ export function SettingsView() {
     return () => controller.abort();
   }, [load]);
 
+  /* ---------------- reminder template editing (ADMIN, Phase E) ---------------- */
+  const [templateEditing, setTemplateEditing] = useState(false);
+  const [templateDraft, setTemplateDraft] = useState("");
+  const [templateSaving, setTemplateSaving] = useState(false);
+  const [templateError, setTemplateError] = useState<string | null>(null);
+  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
+
+  const startTemplateEdit = useCallback(() => {
+    setTemplateDraft(state.status === "ready" ? (state.settings.reminderTemplate ?? "") : "");
+    setTemplateError(null);
+    setTemplateNotice(null);
+    setTemplateEditing(true);
+  }, [state]);
+
+  const saveTemplate = useCallback((value: string | null) => {
+    setTemplateSaving(true);
+    setTemplateError(null);
+    updateReminderTemplate(value)
+      .then((result) => {
+        setState((previous) =>
+          previous.status === "ready"
+            ? {
+                ...previous,
+                settings: { ...previous.settings, reminderTemplate: result.reminderTemplate },
+              }
+            : previous,
+        );
+        setTemplateSaving(false);
+        setTemplateEditing(false);
+        setTemplateNotice(
+          value ? "Custom reminder template saved." : "Reverted to the built-in default.",
+        );
+      })
+      .catch((error: unknown) => {
+        setTemplateError(
+          error instanceof ApiClientError
+            ? (error.fields?.reminderTemplate ?? error.message)
+            : "Could not save the template. Please try again.",
+        );
+        setTemplateSaving(false);
+      });
+  }, []);
+
+  function handleTemplateSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (templateSaving) return;
+    saveTemplate(templateDraft.trim() === "" ? null : templateDraft.trim());
+  }
+
   if (state.status === "loading") {
     return (
       <div aria-busy="true" aria-live="polite" className="animate-pulse space-y-4">
@@ -111,8 +165,11 @@ export function SettingsView() {
       {/* Read-only banner */}
       <p className="flex items-start gap-2 rounded-2xl border border-primary/20 bg-mint px-4 py-3 text-sm text-primary-deep">
         <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-        Read-only view — clinic schedule and booking rules are managed
+        Clinic schedule and booking rules are read-only — they are managed
         server-side by the clinic administrator.
+        {settings.staff.role === "ADMIN"
+          ? " The appointment reminder template below is editable by administrators."
+          : ""}
       </p>
 
       {/* Staff profile + clinic basics */}
@@ -248,6 +305,121 @@ export function SettingsView() {
               ))}
             </tbody>
           </table>
+        </div>
+      </section>
+
+      {/* Appointment reminder template (Phase E) */}
+      <section className="rounded-2xl border border-line bg-card shadow-soft">
+        <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-ink">
+            <BellRing aria-hidden="true" className="size-4 text-primary" />
+            Appointment reminders
+          </h2>
+          {settings.staff.role === "ADMIN" && !templateEditing ? (
+            <Button variant="outline" size="sm" onClick={startTemplateEdit}>
+              Edit template
+            </Button>
+          ) : null}
+        </div>
+
+        <div className="space-y-3 px-5 py-4">
+          {templateNotice ? (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-3 rounded-xl border border-primary/25 bg-mint px-4 py-2.5 text-sm text-ink"
+            >
+              <span>{templateNotice}</span>
+              <button
+                type="button"
+                onClick={() => setTemplateNotice(null)}
+                className="text-xs font-medium text-primary hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          ) : null}
+
+          {templateEditing ? (
+            <form onSubmit={handleTemplateSubmit} className="space-y-3">
+              <FieldLabel htmlFor="reminder-template" required>
+                Message template
+              </FieldLabel>
+              <Textarea
+                id="reminder-template"
+                rows={7}
+                value={templateDraft}
+                onChange={(event) => setTemplateDraft(event.target.value)}
+                maxLength={2000}
+                placeholder={`Leave empty to use the built-in default:\n\n${settings.reminderTemplateDefault}`}
+              />
+              <p className="text-xs text-muted">
+                Allowed placeholders:{" "}
+                {REMINDER_PLACEHOLDERS.map((placeholder) => (
+                  <code
+                    key={placeholder}
+                    className="mr-1 rounded bg-line-soft px-1.5 py-0.5 font-mono text-[11px] text-ink"
+                  >
+                    {placeholder}
+                  </code>
+                ))}
+                — <strong>{"{patientName}"}</strong>, <strong>{"{date}"}</strong> and{" "}
+                <strong>{"{time}"}</strong> are required.
+              </p>
+              {templateError ? (
+                <FieldError id="reminder-template-error">{templateError}</FieldError>
+              ) : null}
+              <div className="flex items-center justify-end gap-2 border-t border-line-soft pt-3">
+                {settings.reminderTemplate !== null ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={templateSaving}
+                    onClick={() => saveTemplate(null)}
+                  >
+                    Reset to default
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={templateSaving}
+                  onClick={() => setTemplateEditing(false)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={templateSaving} aria-busy={templateSaving}>
+                  {templateSaving ? (
+                    <RefreshCw aria-hidden="true" className="size-4 animate-spin" />
+                  ) : null}
+                  Save template
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={settings.reminderTemplate === null ? "muted" : "primary"}>
+                  {settings.reminderTemplate === null
+                    ? "Using built-in default"
+                    : "Custom template"}
+                </Badge>
+                <span className="text-xs text-muted">
+                  Sent at 08:30 ({settings.clinic.timezone}) on the appointment day to patients
+                  with recorded messaging consent.
+                </span>
+              </div>
+              <pre className="overflow-x-auto whitespace-pre-wrap rounded-xl border border-line bg-line-soft/40 px-4 py-3 text-sm leading-relaxed text-ink">
+                {settings.reminderTemplate ?? settings.reminderTemplateDefault}
+              </pre>
+              {settings.staff.role !== "ADMIN" ? (
+                <p className="text-xs text-muted">
+                  Only administrators can change the reminder template.
+                </p>
+              ) : null}
+            </>
+          )}
         </div>
       </section>
     </div>

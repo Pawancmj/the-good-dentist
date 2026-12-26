@@ -21,10 +21,16 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ActivityFeed, UpcomingTable } from "@/components/admin/dashboard/DashboardTables";
 import { StatusDonut, WeekBars } from "@/components/admin/dashboard/Charts";
+import { ReportsCard } from "@/components/admin/dashboard/ReportsCard";
 import { StatCard } from "@/components/admin/dashboard/StatCard";
 import { fetchAdminStats, type AdminStats } from "@/lib/client/admin";
 import { ApiClientError } from "@/lib/client/appointments";
 import { Button } from "@/components/ui/button";
+
+type DashboardViewProps = {
+  /** Session role resolved server-side; the reports API re-checks too. */
+  role: "ADMIN" | "STAFF";
+};
 
 type LoadState =
   | { status: "loading" }
@@ -51,7 +57,7 @@ function DashboardSkeleton() {
   );
 }
 
-export function DashboardView() {
+export function DashboardView({ role }: DashboardViewProps) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
 
   /** Fetches and applies results in async callbacks (never synchronously). */
@@ -185,6 +191,9 @@ export function DashboardView() {
           icon={Users}
         />
       </div>
+
+      {/* Clinic report (Phase D) — money figures are ADMIN-only */}
+      {role === "ADMIN" ? <ReportsCard /> : null}
 
       {/* Charts */}
       <div className="grid gap-6 lg:grid-cols-2">

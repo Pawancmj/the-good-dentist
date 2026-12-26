@@ -30,9 +30,11 @@ datasource db {
   provider = "postgresql"
 }
 
-/* ------------------------------------------------------------------ *
+/**
+ * ------------------------------------------------------------------ *
  * Clinic configuration (single row)
- * ------------------------------------------------------------------ */
+ * ------------------------------------------------------------------
+ */
 
 model ClinicConfig {
   id                  String        @id @default("singleton")
@@ -45,6 +47,9 @@ model ClinicConfig {
   /// PROVISIONAL — 30-minute slot interval not yet approved by the clinic.
   slotIntervalMinutes Int           @default(30)
   bookingPolicy       BookingPolicy @default(MANUAL_APPROVAL)
+  /// Editable reminder message template (Phase E). NULL = the built-in
+  /// default template in lib/server/reminders/template.ts is used.
+  reminderTemplate    String?
   hours               ClinicHour[]
   createdAt           DateTime      @default(now())
   updatedAt           DateTime      @updatedAt
@@ -74,28 +79,60 @@ model ClinicHour {
   @@unique([configId, weekday])
 }
 
-/* ------------------------------------------------------------------ *
+/**
+ * ------------------------------------------------------------------ *
  * Patients (minimal PII)
- * ------------------------------------------------------------------ */
+ * ------------------------------------------------------------------
+ */
 
 model Patient {
-  id           String        @id @default(cuid())
-  fullName     String
+  id                 String           @id @default(cuid())
+  fullName           String
   /// E.164-ish digits; NOT unique — identity never matches on phone alone.
-  phone        String
-  email        String?
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
-  appointments Appointment[]
-  clinicalNotes ClinicalNote[]
-  dentalRecords DentalRecord[]
+  phone              String
+  email              String?
+  /// Optional postal address (Phase B — profile completeness).
+  address            String?
+  /// Optional gender; null = not recorded (never inferred).
+  gender             Gender?
+  /// Optional date of birth (clinic-local calendar date, DATE column).
+  dateOfBirth        DateTime?        @db.Date
+  /// Messaging consent for appointment reminders (Phase E). UNKNOWN until
+  /// staff records an explicit decision — reminders are NEVER sent while
+  /// consent is UNKNOWN or DENIED.
+  messagingConsent   MessagingConsent @default(UNKNOWN)
+  messagingConsentAt DateTime?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  appointments       Appointment[]
+  clinicalNotes      ClinicalNote[]
+  dentalRecords      DentalRecord[]
+  labWorks           LabWork[]
+  invoices           Invoice[]
 
   @@index([phone])
 }
 
-/* ------------------------------------------------------------------ *
+enum Gender {
+  FEMALE
+  MALE
+  OTHER
+  PREFER_NOT_TO_SAY
+}
+
+/// Consent state for outbound appointment reminders (WhatsApp/SMS).
+enum MessagingConsent {
+  /// No decision on file yet — reminders are skipped (fail closed).
+  UNKNOWN
+  GRANTED
+  DENIED
+}
+
+/**
+ * ------------------------------------------------------------------ *
  * Internal clinical notes (Phase C — ADMIN-only, never public)
- * ------------------------------------------------------------------ */
+ * ------------------------------------------------------------------
+ */
 
 model ClinicalNote {
   id        String   @id @default(cuid())
@@ -112,9 +149,11 @@ model ClinicalNote {
   @@index([patientId, createdAt])
 }
 
-/* ------------------------------------------------------------------ *
+/**
+ * ------------------------------------------------------------------ *
  * Doctors
- * ------------------------------------------------------------------ */
+ * ------------------------------------------------------------------
+ */
 
 model Doctor {
   id              String        @id @default(cuid())
@@ -132,49 +171,55 @@ model Doctor {
   appointments    Appointment[]
 }
 
-/* ------------------------------------------------------------------ *
+/**
+ * ------------------------------------------------------------------ *
  * Services
- * ------------------------------------------------------------------ */
+ * ------------------------------------------------------------------
+ */
 
 model Service {
-  id    String @id @default(cuid())
-  slug  String @unique
-  name  String
-  description String?
+  id                    String        @id @default(cuid())
+  slug                  String        @unique
+  name                  String
+  description           String?
   /// PROVISIONAL — indicative booking length, not client-approved.
-  durationMinutes Int
+  durationMinutes       Int
   /// True while `durationMinutes` still needs clinic approval.
-  durationIsProvisional Boolean @default(true)
-  active    Boolean @default(true)
-  sortOrder Int     @default(0)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  appointments Appointment[]
+  durationIsProvisional Boolean       @default(true)
+  active                Boolean       @default(true)
+  sortOrder             Int           @default(0)
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+  appointments          Appointment[]
 }
 
-/* ------------------------------------------------------------------ *
+/**
+ * ------------------------------------------------------------------ *
  * Appointments
- * ------------------------------------------------------------------ */
+ * ------------------------------------------------------------------
+ */
 
 model Appointment {
-  id       String            @id @default(cuid())
+  id                 String                @id @default(cuid())
   /// Public-safe identifier handed to patients (random, non-sequential).
-  publicId String            @unique
-  patient  Patient           @relation(fields: [patientId], references: [id], onDelete: Restrict)
-  patientId String
-  doctor   Doctor            @relation(fields: [doctorId], references: [id], onDelete: Restrict)
-  doctorId String
-  service  Service           @relation(fields: [serviceId], references: [id], onDelete: Restrict)
-  serviceId String
-  startsAt DateTime          @db.Timestamptz()
-  endsAt   DateTime          @db.Timestamptz()
-  status   AppointmentStatus @default(PENDING)
-  source   BookingSource     @default(WEBSITE)
+  publicId           String                @unique
+  patient            Patient               @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  patientId          String
+  doctor             Doctor                @relation(fields: [doctorId], references: [id], onDelete: Restrict)
+  doctorId           String
+  service            Service               @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  serviceId          String
+  startsAt           DateTime              @db.Timestamptz()
+  endsAt             DateTime              @db.Timestamptz()
+  status             AppointmentStatus     @default(PENDING)
+  source             BookingSource         @default(WEBSITE)
   /// Non-clinical scheduling note only — never store medical details here.
   patientNotes       String?
   cancellationReason String?
-  createdAt DateTime      @default(now())
-  updatedAt DateTime      @updatedAt
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+  /// Automated appointment reminders (Phase E).
+  reminders          AppointmentReminder[]
 
   // Supports the per-doctor availability query and the exclusion-constraint
   // maintenance plan.
@@ -200,28 +245,38 @@ enum BookingSource {
   STAFF
 }
 
-/* ------------------------------------------------------------------ *
+/**
+ * ------------------------------------------------------------------ *
  * Staff auth (sessions + audit trail groundwork)
- * ------------------------------------------------------------------ */
+ * ------------------------------------------------------------------
+ */
 
 model Staff {
-  id           String           @id @default(cuid())
+  id             String                @id @default(cuid())
   /// Login identifier; accounts are created offline, never via a public API.
-  email        String           @unique
-  fullName     String
+  email          String                @unique
+  fullName       String
   /// scrypt hash (`scrypt$N,r,p$salt$hash`) — see lib/server/auth.ts.
-  passwordHash String
-  role         StaffRole        @default(STAFF)
-  active       Boolean          @default(true)
-  createdAt    DateTime         @default(now())
-  updatedAt    DateTime         @updatedAt
-  sessions     StaffSession[]
-  auditLogs    AuditLog[]
-  clinicalNotes ClinicalNote[]
+  passwordHash   String
+  role           StaffRole             @default(STAFF)
+  active         Boolean               @default(true)
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  sessions       StaffSession[]
+  auditLogs      AuditLog[]
+  clinicalNotes  ClinicalNote[]
   /// Dental records authored by this staff member (Phase D).
-  dentalRecords DentalRecord[]   @relation("DentalRecordAuthor")
+  dentalRecords  DentalRecord[]        @relation("DentalRecordAuthor")
   /// Dental files uploaded by this staff member (Phase D).
-  dentalFiles   DentalFile[]     @relation("DentalFileUploader")
+  dentalFiles    DentalFile[]          @relation("DentalFileUploader")
+  /// Lab work orders created (Phase C).
+  labWorks       LabWork[]             @relation("LabWorkAuthor")
+  /// Lab work status changes recorded (Phase C).
+  labWorkChanges LabWorkStatusChange[] @relation("LabWorkStatusActor")
+  /// Invoices issued (Phase D).
+  invoices       Invoice[]             @relation("InvoiceAuthor")
+  /// Payments recorded (Phase D).
+  payments       Payment[]             @relation("PaymentActor")
 }
 
 enum StaffRole {
@@ -241,60 +296,65 @@ model StaffSession {
 }
 
 model AuditLog {
-  id       String  @id @default(cuid())
-  staff    Staff?  @relation(fields: [staffId], references: [id], onDelete: SetNull)
-  staffId  String?
+  id         String   @id @default(cuid())
+  staff      Staff?   @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  staffId    String?
   /// e.g. "appointment.confirm", "appointment.cancel", "staff.login".
-  action   String
+  action     String
   entityType String
-  entityId String?
-  metadata Json?
-  createdAt DateTime @default(now())
+  entityId   String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
 
   @@index([entityType, entityId])
   @@index([createdAt])
 }
 
-/* ------------------------------------------------------------------ *
+/**
+ * ------------------------------------------------------------------ *
  * Phase D — dental records + private X-ray file storage (Cloudflare R2)
- *
  * Design rules (approved across planning Rounds 1–12):
- *  - Objects live in a PRIVATE R2 bucket; the browser talks to R2 only via
- *    short-lived presigned URLs issued after an ADMIN-only server check.
- *    No public URLs, ever. R2 credentials never leave the server.
- *  - `DentalFile.r2Key` is IMMUTABLE after creation and every key is
- *    reserved in `R2KeyRegistry` (a permanent tombstone) inside the SAME
- *    transaction that creates the file row — a retired key can never be
- *    re-issued (see lib/server/admin/dental-files.ts).
- *  - Deletion is two-phase: an intent (status DELETING, or a
- *    `StorageDeletionReceipt` for orphans) is always durable BEFORE the
- *    external DeleteObject call, and every physical deletion is followed by
- *    a HEAD confirmation before the row/audit is finalised.
- *  - The orphan reconciler (Job D) never deletes a row-backed object: row
- *    existence is the first predicate, and the 48 h grace is recomputed
- *    from the CURRENT HeadObject timestamp (LIST timestamps are an
- *    optimization only — never authorization).
- * ------------------------------------------------------------------ */
+ * - Objects live in a PRIVATE R2 bucket; the browser talks to R2 only via
+ * short-lived presigned URLs issued after an ADMIN-only server check.
+ * No public URLs, ever. R2 credentials never leave the server.
+ * - `DentalFile.r2Key` is IMMUTABLE after creation and every key is
+ * reserved in `R2KeyRegistry` (a permanent tombstone) inside the SAME
+ * transaction that creates the file row — a retired key can never be
+ * re-issued (see lib/server/admin/dental-files.ts).
+ * - Deletion is two-phase: an intent (status DELETING, or a
+ * `StorageDeletionReceipt` for orphans) is always durable BEFORE the
+ * external DeleteObject call, and every physical deletion is followed by
+ * a HEAD confirmation before the row/audit is finalised.
+ * - The orphan reconciler (Job D) never deletes a row-backed object: row
+ * existence is the first predicate, and the 48 h grace is recomputed
+ * from the CURRENT HeadObject timestamp (LIST timestamps are an
+ * optimization only — never authorization).
+ * ------------------------------------------------------------------
+ */
 
 model DentalRecord {
-  id        String   @id @default(cuid())
-  patient   Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  patientId String
+  id               String       @id @default(cuid())
+  patient          Patient      @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  patientId        String
   /// Date the treatment happened (clinic-local calendar date, DATE column).
-  treatmentDate DateTime @db.Date
-  diagnosis       String
+  treatmentDate    DateTime     @db.Date
+  /// Patient-reported chief complaints for this visit (Phase B).
+  chiefComplaints  String?
+  diagnosis        String
+  /// Planned treatment for this visit (Phase B).
+  treatmentPlan    String?
   treatmentDetails String
   /// Optional free-form clinical notes attached to the record itself.
-  clinicalNotes   String?
+  clinicalNotes    String?
   /// Author (null when the staff account was deleted — record is retained).
-  author  Staff?  @relation("DentalRecordAuthor", fields: [createdBy], references: [id], onDelete: SetNull)
-  createdBy String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  author           Staff?       @relation("DentalRecordAuthor", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy        String?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
   /// Soft delete: the record (and its files) are removed by the cleanup
   /// workers — Job C purges the row only once zero files remain.
-  deletedAt DateTime?
-  files     DentalFile[]
+  deletedAt        DateTime?
+  files            DentalFile[]
 
   @@index([patientId, treatmentDate])
   @@index([treatmentDate])
@@ -312,26 +372,38 @@ enum DentalFileStatus {
   DELETING
 }
 
+/// What kind of clinical image this is (patient gallery grouping, Phase C).
+enum DentalImageCategory {
+  XRAY
+  OPG
+  INTRAORAL
+  EXTRAORAL
+  OTHER
+}
+
 model DentalFile {
-  id       String        @id @default(cuid())
-  record   DentalRecord  @relation(fields: [recordId], references: [id], onDelete: Cascade)
-  recordId String
+  id              String              @id @default(cuid())
+  record          DentalRecord        @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  recordId        String
+  /// Image category for the patient gallery (Phase C). Existing rows keep
+  /// the OTHER default — never reclassified automatically.
+  category        DentalImageCategory @default(OTHER)
   /// Server-generated, never user-supplied:
   /// `dental/{patientId}/{recordId}/{fileId}.{ext}` — IMMUTABLE.
-  r2Key    String        @unique
-  originalName String
-  contentType  String
-  byteSize     Int
-  status   DentalFileStatus @default(PENDING)
+  r2Key           String              @unique
+  originalName    String
+  contentType     String
+  byteSize        Int
+  status          DentalFileStatus    @default(PENDING)
   /// No physical delete may run before this instant (URL TTL 300 s +
   /// 300 s buffer for in-flight requests = createdAt + 600 s).
-  cleanupAfter DateTime
-  cleanupAttempts Int     @default(0)
+  cleanupAfter    DateTime
+  cleanupAttempts Int                 @default(0)
   /// Uploader (null when the staff account was deleted).
-  uploader Staff?      @relation("DentalFileUploader", fields: [uploadedBy], references: [id], onDelete: SetNull)
-  uploadedBy String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  uploader        Staff?              @relation("DentalFileUploader", fields: [uploadedBy], references: [id], onDelete: SetNull)
+  uploadedBy      String?
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
 
   @@index([recordId, createdAt])
   @@index([status, cleanupAfter])
@@ -340,14 +412,14 @@ model DentalFile {
 /// Singleton row backing the orphan reconciler's durable cursor + lease.
 model StorageScanState {
   /// Fixed primary key — exactly one row (`dental_orphan_scan`).
-  id String @id @default("dental_orphan_scan")
+  id             String    @id @default("dental_orphan_scan")
   /// Durable LIST cursor (null = cycle not started / cycle complete).
   lastScannedKey String?
   /// Worker id holding the lease (null = free).
-  leaseOwner String?
+  leaseOwner     String?
   /// Expiry instant; the lease is held iff owner matches AND not expired.
   leaseExpiresAt DateTime?
-  updatedAt DateTime @updatedAt
+  updatedAt      DateTime  @updatedAt
 }
 
 /// One deletion EVENT per row: `r2Key` alone is a location, not an identity
@@ -355,24 +427,24 @@ model StorageScanState {
 /// cuid PK; natural identity = (r2Key, eventNo). Completed receipts are
 /// NEVER reused — a conflict aborts the intent before any DeleteObject.
 model StorageDeletionReceipt {
-  id        String    @id @default(cuid())
-  r2Key     String
+  id          String    @id @default(cuid())
+  r2Key       String
   /// Per-key event sequence: 1, 2, 3 … (allocated inside the intent tx).
-  eventNo   Int
+  eventNo     Int
   /// Diagnostic evidence captured at intent time (HeadObject snapshot).
   /// NEVER used to authorize a deletion — authoritative age always comes
   /// from a fresh HeadObject check against the current clock.
-  evidence  Json?
-  createdAt DateTime  @default(now())
+  evidence    Json?
+  createdAt   DateTime  @default(now())
   /// Set atomically with the audit insert (exact-one-row gate).
   completedAt DateTime?
-
-  @@unique([r2Key, eventNo])
-  @@index([completedAt])
   // Raw partial unique index (hand-written in the migration): at most ONE
   // pending event per key at any time — Prisma PSL cannot express it.
   //   CREATE UNIQUE INDEX "StorageDeletionReceipt_onePending"
   //     ON "StorageDeletionReceipt"("r2Key") WHERE "completedAt" IS NULL;
+
+  @@unique([r2Key, eventNo])
+  @@index([completedAt])
 }
 
 /// Permanent key tombstones: existence = "issued once, never reusable".
@@ -381,4 +453,214 @@ model StorageDeletionReceipt {
 model R2KeyRegistry {
   r2Key      String   @id
   reservedAt DateTime @default(now())
+}
+
+/**
+ * ------------------------------------------------------------------ *
+ * Phase C — laboratory work orders (per patient)
+ * ------------------------------------------------------------------
+ */
+
+model LabWork {
+  id            String                @id @default(cuid())
+  patient       Patient               @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  patientId     String
+  /// Lab / supplier name.
+  labName       String
+  /// Free-text lab contact (phone and/or email).
+  labContact    String?
+  /// Prescription / work instructions sent to the lab.
+  instructions  String
+  /// Date the work was sent to the lab (clinic-local calendar date).
+  dateSent      DateTime              @db.Date
+  /// Expected completion date (clinic-local calendar date, optional).
+  expectedDate  DateTime?             @db.Date
+  /// Agreed cost in integer paise (server-computed lines; never floats).
+  costPaise     Int                   @default(0)
+  status        LabWorkStatus         @default(PENDING)
+  /// Author (null when the staff account was deleted — row is retained).
+  createdBy     String?
+  author        Staff?                @relation("LabWorkAuthor", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+  statusHistory LabWorkStatusChange[]
+
+  @@index([patientId, dateSent])
+  @@index([status])
+}
+
+enum LabWorkStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+}
+
+/// Append-only status history — the current status never hides its past.
+model LabWorkStatusChange {
+  id        String         @id @default(cuid())
+  labWork   LabWork        @relation(fields: [labWorkId], references: [id], onDelete: Cascade)
+  labWorkId String
+  /// NULL for the initial entry created with the work order.
+  from      LabWorkStatus?
+  to        LabWorkStatus
+  note      String?
+  changedBy String?
+  actor     Staff?         @relation("LabWorkStatusActor", fields: [changedBy], references: [id], onDelete: SetNull)
+  createdAt DateTime       @default(now())
+
+  @@index([labWorkId, createdAt])
+}
+
+/**
+ * ------------------------------------------------------------------ *
+ * Phase D — invoices, line items and payments
+ * Money is stored as integer PAISE (₹1 = 100 paise) everywhere — no
+ * floating point, no rounding drift. Totals are always recomputed
+ * SERVER-SIDE from line items; a client-sent total is rejected.
+ * Payments are IMMUTABLE: a correction never overwrites the original
+ * row — it marks it voided and appends a CORRECTION row referencing it,
+ * so the full history survives.
+ * ------------------------------------------------------------------
+ */
+
+model Invoice {
+  /// Human-facing number, globally unique (TGD-2026-0001 …).
+  invoiceNumber String        @unique
+  id            String        @id @default(cuid())
+  patient       Patient       @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  patientId     String
+  invoiceDate   DateTime      @db.Date
+  /// Server-computed sum of line items (paise). NEVER taken from input.
+  totalPaise    Int           @default(0)
+  /// Server-computed sum of non-voided payments (paise).
+  paidPaise     Int           @default(0)
+  status        InvoiceStatus @default(UNPAID)
+  notes         String?
+  createdBy     String?
+  author        Staff?        @relation("InvoiceAuthor", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  items         InvoiceItem[]
+  payments      Payment[]
+
+  @@index([patientId, invoiceDate])
+  @@index([status])
+  @@index([invoiceDate])
+}
+
+enum InvoiceStatus {
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+  VOID
+}
+
+model InvoiceItem {
+  id             String  @id @default(cuid())
+  invoice        Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoiceId      String
+  description    String
+  quantity       Int     @default(1)
+  unitPricePaise Int
+  /// quantity × unitPricePaise — computed server-side on write.
+  amountPaise    Int
+  sortOrder      Int     @default(0)
+}
+
+model Payment {
+  id          String        @id @default(cuid())
+  invoice     Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoiceId   String
+  amountPaise Int
+  /// Date the money was received (clinic-local calendar date).
+  paidAt      DateTime      @db.Date
+  method      PaymentMethod
+  kind        PaymentKind   @default(PAYMENT)
+  /// For CORRECTION rows: the payment being replaced. The original row is
+  /// NEVER edited — it is marked `voidedAt` and this row takes its place.
+  correctsId  String?
+  corrects    Payment?      @relation("PaymentCorrections", fields: [correctsId], references: [id], onDelete: SetNull)
+  corrections Payment[]     @relation("PaymentCorrections")
+  /// Set when a correction supersedes this payment (excluded from totals).
+  voidedAt    DateTime?
+  note        String?
+  createdBy   String?
+  actor       Staff?        @relation("PaymentActor", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdAt   DateTime      @default(now())
+
+  @@index([invoiceId])
+}
+
+enum PaymentMethod {
+  CASH
+  UPI
+  CARD
+  BANK_TRANSFER
+  OTHER
+}
+
+enum PaymentKind {
+  PAYMENT
+  CORRECTION
+}
+
+/// Per-year invoice number counter — allocated inside the create
+/// transaction so two concurrent invoices can never take the same number
+/// (the unique constraint is the second line of defence).
+model InvoiceCounter {
+  year Int @id
+  next Int @default(1)
+}
+
+/**
+ * ------------------------------------------------------------------ *
+ * Phase E — automated appointment reminders
+ * One row per appointment per clinic-local day (`@@unique`), which is
+ * both the duplicate guard for a retrying job and the reschedule key.
+ * Delivery goes through a provider adapter — the mock provider is the
+ * only one enabled in development; no real message is ever sent without
+ * credentials, consent and an approved template.
+ * ------------------------------------------------------------------
+ */
+
+model AppointmentReminder {
+  id                String         @id @default(cuid())
+  appointment       Appointment    @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  appointmentId     String
+  /// Clinic-local calendar date the reminder targets (YYYY-MM-DD).
+  scheduledDate     String
+  /// The instant the reminder window opens (08:30 Asia/Kolkata, stored UTC).
+  scheduledFor      DateTime       @db.Timestamptz()
+  status            ReminderStatus @default(SCHEDULED)
+  attempts          Int            @default(0)
+  /// Which adapter handled delivery ("mock" in development).
+  provider          String?
+  /// Provider's message id (mock provider returns a deterministic id).
+  providerMessageId String?
+  /// Provider delivery state: accepted / delivered / failed / …
+  deliveryStatus    String?
+  sentAt            DateTime?
+  failureReason     String?
+  /// Rendered message snapshot — what was actually sent (audit evidence).
+  messageBody       String?
+  /// Set when the appointment was rescheduled and this row was re-armed.
+  lastRescheduledAt DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  @@unique([appointmentId, scheduledDate])
+  @@index([status, scheduledFor])
+}
+
+enum ReminderStatus {
+  /// Waiting for its window to open.
+  SCHEDULED
+  /// Handed to the provider (delivery state tracked separately).
+  SENT
+  /// Provider rejected / delivery failed — surfaced for retry.
+  FAILED
+  /// Skipped (no consent, cancelled, unconfirmed, outside rules).
+  SKIPPED
+  /// Superseded by a reschedule to another day (kept for the audit trail).
+  CANCELLED
 }

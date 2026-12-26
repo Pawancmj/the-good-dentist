@@ -162,7 +162,23 @@ export type AdminSettings = {
     breakStartMinutes: number | null;
     breakEndMinutes: number | null;
   }>;
+  /** Custom reminder template (Phase E); null = built-in default applies. */
+  reminderTemplate: string | null;
+  /** The built-in default text — shown when `reminderTemplate` is null. */
+  reminderTemplateDefault: string;
 };
+
+/** Save the reminder template (ADMIN; `null` reverts to the default). */
+export function updateReminderTemplate(
+  reminderTemplate: string | null,
+): Promise<{ reminderTemplate: string | null }> {
+  return requestJson<{ reminderTemplate: string | null }>("/api/admin/settings", {
+    method: "PATCH",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify({ reminderTemplate }),
+    cache: "no-store",
+  });
+}
 
 function toQueryString(params: Record<string, string | number | undefined>): URLSearchParams {
   const search = new URLSearchParams();
@@ -290,6 +306,15 @@ export type AdminPatientAppointment = {
   source: "WEBSITE" | "WHATSAPP" | "STAFF";
   service: { slug: string; name: string };
   doctor: { slug: string; name: string };
+  /** Latest reminder row for this appointment (Phase E); null = never armed. */
+  reminder: {
+    status: "SCHEDULED" | "SENT" | "FAILED" | "SKIPPED" | "CANCELLED";
+    /** `YYYY-MM-DD` the reminder targets. */
+    scheduledDate: string;
+    sentAt: string | null;
+    provider: string | null;
+    failureReason: string | null;
+  } | null;
 };
 
 export type AdminTreatmentHistoryItem = {
@@ -312,6 +337,14 @@ export type AdminPatientProfile = {
     fullName: string;
     phone: string;
     email: string | null;
+    address: string | null;
+    gender: "FEMALE" | "MALE" | "OTHER" | "PREFER_NOT_TO_SAY" | null;
+    /** `YYYY-MM-DD` or null when not recorded. */
+    dateOfBirth: string | null;
+    /** Reminder consent — UNKNOWN fails closed (no message is ever sent). */
+    messagingConsent: "UNKNOWN" | "GRANTED" | "DENIED";
+    /** When staff recorded the current decision; null while UNKNOWN. */
+    messagingConsentAt: string | null;
     createdAt: string;
     updatedAt: string;
     appointmentCount: number;
@@ -321,13 +354,37 @@ export type AdminPatientProfile = {
   /** ADMIN only — `null` (never note content) for limited STAFF views. */
   clinicalNotes: AdminClinicalNote[] | null;
   clinicalNotesTotal: number | null;
+  /** ADMIN only — visit records, newest first (null for STAFF views). */
+  dentalRecords: AdminPatientVisit[] | null;
+  dentalRecordsTotal: number | null;
   permissions: { canEdit: boolean; canAddNotes: boolean };
+};
+
+/** One visit record (DentalRecord) shown on the patient profile. */
+export type AdminPatientVisit = {
+  id: string;
+  /** Clinic-local treatment date (`YYYY-MM-DD`), newest first. */
+  treatmentDate: string;
+  chiefComplaints: string | null;
+  diagnosis: string;
+  treatmentPlan: string | null;
+  treatmentDetails: string;
+  clinicalNotes: string | null;
+  author: string | null;
+  fileCount: number;
+  availableFileCount: number;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type PatientCreateInput = {
   fullName: string;
   phone: string;
   email?: string;
+  address?: string;
+  gender?: "FEMALE" | "MALE" | "OTHER" | "PREFER_NOT_TO_SAY";
+  /** `YYYY-MM-DD` (clinic-local calendar date). */
+  dateOfBirth?: string;
 };
 
 export type PatientUpdateInput = {
@@ -335,6 +392,12 @@ export type PatientUpdateInput = {
   phone?: string;
   /** `""` or `null` clears the address; omit to leave it unchanged. */
   email?: string | null;
+  address?: string | null;
+  gender?: "FEMALE" | "MALE" | "OTHER" | "PREFER_NOT_TO_SAY" | null;
+  /** `""` or `null` clears the date of birth; omit to leave it unchanged. */
+  dateOfBirth?: string | null;
+  /** Explicit reminder-consent decision; omit to leave it unchanged. */
+  messagingConsent?: "UNKNOWN" | "GRANTED" | "DENIED";
 };
 
 /** Paginated patient directory (name / phone / email search). */
@@ -436,6 +499,8 @@ export type AdminDentalFile = {
   contentType: string;
   byteSize: number;
   status: DentalFileStatusKey;
+  /** Gallery grouping (Phase C); legacy rows are OTHER. */
+  category: DentalImageCategoryKey;
   createdAt: string;
   updatedAt: string;
 };
@@ -447,7 +512,9 @@ export type AdminDentalRecordDetail = {
     patientId: string;
     patientName: string;
     treatmentDate: string;
+    chiefComplaints: string | null;
     diagnosis: string;
+    treatmentPlan: string | null;
     treatmentDetails: string;
     clinicalNotes: string | null;
     author: string | null;
@@ -465,22 +532,29 @@ export type AdminDentalRecordDetail = {
 export type DentalRecordCreateInput = {
   patientId: string;
   treatmentDate: string;
+  chiefComplaints?: string;
   diagnosis: string;
+  treatmentPlan?: string;
   treatmentDetails: string;
   clinicalNotes?: string;
 };
 
 export type DentalRecordUpdateInput = {
   treatmentDate?: string;
+  /** `null` clears the field — the key being present is what clears it. */
+  chiefComplaints?: string | null;
   diagnosis?: string;
+  treatmentPlan?: string | null;
   treatmentDetails?: string;
-  clinicalNotes?: string;
+  clinicalNotes?: string | null;
 };
 
 export type DentalFileInitInput = {
   originalName: string;
   contentType: string;
   byteSize: number;
+  /** Gallery grouping (Phase C); omitted → OTHER server-side. */
+  category?: DentalImageCategoryKey;
 };
 
 export type DentalUploadTicket = {
@@ -634,4 +708,343 @@ export function runDentalCleanup(mode: "throttle" | "full"): Promise<DentalClean
     headers: { accept: "application/json" },
     cache: "no-store",
   }).then((body) => body.run);
+}
+
+/* ------------------------------------------------------------------ *
+ * Image gallery (Phase C)
+ * ------------------------------------------------------------------ */
+
+export type DentalImageCategoryKey = "XRAY" | "OPG" | "INTRAORAL" | "EXTRAORAL" | "OTHER";
+
+export type PatientImageItem = {
+  id: string;
+  recordId: string;
+  originalName: string;
+  contentType: string;
+  byteSize: number;
+  category: DentalImageCategoryKey;
+  createdAt: string;
+};
+
+export type PatientImageGroup = {
+  recordId: string;
+  /** Clinic-local treatment date (`YYYY-MM-DD`). */
+  treatmentDate: string;
+  diagnosis: string;
+  images: PatientImageItem[];
+};
+
+export type PatientGallery = {
+  timezone: string;
+  groups: PatientImageGroup[];
+  /** Images matching the filter (may exceed what was returned). */
+  total: number;
+  /** Per-category counts across the whole patient (filter chips). */
+  counts: Record<DentalImageCategoryKey, number>;
+};
+
+/** Gallery metadata for one patient (ADMIN). Bytes are never in this payload. */
+export function fetchPatientGallery(
+  patientId: string,
+  category?: DentalImageCategoryKey,
+  signal?: AbortSignal,
+): Promise<PatientGallery> {
+  const search = category ? `?category=${encodeURIComponent(category)}` : "";
+  return requestJson<{ gallery: PatientGallery }>(
+    `/api/admin/patients/${encodeURIComponent(patientId)}/images${search}`,
+    {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+      ...(signal ? { signal } : {}),
+    },
+  ).then((body) => body.gallery);
+}
+
+/** Batch presigned URLs for gallery thumbnails (each issuance is audited). */
+export function requestImageUrls(
+  fileIds: string[],
+): Promise<Array<{ fileId: string; url: string; expiresAt: string }>> {
+  return requestJson<{ files: Array<{ fileId: string; url: string; expiresAt: string }> }>(
+    "/api/admin/dental-records/files/urls",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ fileIds }),
+      cache: "no-store",
+    },
+  ).then((body) => body.files);
+}
+
+/* ------------------------------------------------------------------ *
+ * Lab work (Phase C)
+ * ------------------------------------------------------------------ */
+
+export type LabWorkStatusKey = "PENDING" | "IN_PROGRESS" | "COMPLETED";
+
+export type AdminLabWorkStatusChange = {
+  id: string;
+  from: LabWorkStatusKey | null;
+  to: LabWorkStatusKey;
+  note: string | null;
+  actor: string | null;
+  createdAt: string;
+};
+
+export type AdminLabWorkItem = {
+  id: string;
+  patientId: string;
+  patientName: string;
+  labName: string;
+  labContact: string | null;
+  instructions: string;
+  /** `YYYY-MM-DD` (clinic-local calendar date). */
+  dateSent: string;
+  expectedDate: string | null;
+  /** Integer paise (₹1 = 100 paise). */
+  costPaise: number;
+  status: LabWorkStatusKey;
+  author: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** Append-only status history, newest first. */
+  history: AdminLabWorkStatusChange[];
+};
+
+export type LabWorkCreateInput = {
+  labName: string;
+  labContact?: string;
+  instructions: string;
+  dateSent: string;
+  expectedDate?: string;
+  costPaise?: number;
+};
+
+export type LabWorkUpdateInput = {
+  status?: LabWorkStatusKey;
+  statusNote?: string;
+  labName?: string;
+  labContact?: string | null;
+  instructions?: string;
+  expectedDate?: string | null;
+  costPaise?: number;
+};
+
+/** Lab work orders for one patient (ADMIN), newest sent first. */
+export function fetchPatientLabWorks(
+  patientId: string,
+  signal?: AbortSignal,
+): Promise<AdminLabWorkItem[]> {
+  return requestJson<{ labWorks: AdminLabWorkItem[] }>(
+    `/api/admin/patients/${encodeURIComponent(patientId)}/lab-work`,
+    {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+      ...(signal ? { signal } : {}),
+    },
+  ).then((body) => body.labWorks);
+}
+
+/** Create a lab work order (ADMIN, audited). */
+export function createPatientLabWork(
+  patientId: string,
+  input: LabWorkCreateInput,
+): Promise<AdminLabWorkItem> {
+  return requestJson<{ labWork: AdminLabWorkItem }>(
+    `/api/admin/patients/${encodeURIComponent(patientId)}/lab-work`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(input),
+      cache: "no-store",
+    },
+  ).then((body) => body.labWork);
+}
+
+/** Edit a lab work order / advance its status (ADMIN, audited). */
+export function updateLabWorkOrder(
+  id: string,
+  patch: LabWorkUpdateInput,
+): Promise<AdminLabWorkItem> {
+  return requestJson<{ labWork: AdminLabWorkItem }>(
+    `/api/admin/lab-work/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(patch),
+      cache: "no-store",
+    },
+  ).then((body) => body.labWork);
+}
+
+/* ------------------------------------------------------------------ *
+ * Invoices & payments (Phase D)
+ * ------------------------------------------------------------------ */
+
+export type InvoiceStatusKey = "UNPAID" | "PARTIALLY_PAID" | "PAID" | "VOID";
+export type PaymentMethodKey = "CASH" | "UPI" | "CARD" | "BANK_TRANSFER" | "OTHER";
+export type PaymentKindKey = "PAYMENT" | "CORRECTION";
+
+export type AdminInvoiceLine = {
+  id: string;
+  description: string;
+  quantity: number;
+  unitPricePaise: number;
+  amountPaise: number;
+};
+
+export type AdminInvoicePayment = {
+  id: string;
+  amountPaise: number;
+  /** `YYYY-MM-DD` (clinic-local date money was received). */
+  paidAt: string;
+  method: PaymentMethodKey;
+  kind: PaymentKindKey;
+  correctsId: string | null;
+  /** Set when a correction superseded this row — excluded from totals. */
+  voidedAt: string | null;
+  note: string | null;
+  actor: string | null;
+  createdAt: string;
+};
+
+export type AdminInvoiceDetail = {
+  id: string;
+  invoiceNumber: string;
+  /** `YYYY-MM-DD`. */
+  invoiceDate: string;
+  totalPaise: number;
+  paidPaise: number;
+  balancePaise: number;
+  status: InvoiceStatusKey;
+  notes: string | null;
+  author: string | null;
+  createdAt: string;
+  updatedAt: string;
+  items: AdminInvoiceLine[];
+  payments: AdminInvoicePayment[];
+};
+
+export type InvoiceLineInput = {
+  description: string;
+  quantity: number;
+  /** Integer paise — the server recomputes amounts and the total. */
+  unitPricePaise: number;
+};
+
+export type InvoiceCreateInput = {
+  invoiceDate: string;
+  notes?: string | null;
+  items: InvoiceLineInput[];
+};
+
+export type InvoiceUpdateInput = {
+  action?: "void";
+  notes?: string | null;
+};
+
+export type PaymentCreateInput = {
+  amountPaise: number;
+  paidAt: string;
+  method: PaymentMethodKey;
+  note?: string;
+  /** CORRECTION target: the original is voided, never edited. */
+  correctsId?: string;
+};
+
+/** Invoices for one patient (ADMIN), newest issue date first. */
+export function fetchPatientInvoices(
+  patientId: string,
+  signal?: AbortSignal,
+): Promise<AdminInvoiceDetail[]> {
+  return requestJson<{ invoices: AdminInvoiceDetail[] }>(
+    `/api/admin/patients/${encodeURIComponent(patientId)}/invoices`,
+    {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+      ...(signal ? { signal } : {}),
+    },
+  ).then((body) => body.invoices);
+}
+
+/** Create an invoice (ADMIN, audited; total computed server-side). */
+export function createPatientInvoice(
+  patientId: string,
+  input: InvoiceCreateInput,
+): Promise<AdminInvoiceDetail> {
+  return requestJson<{ invoice: AdminInvoiceDetail }>(
+    `/api/admin/patients/${encodeURIComponent(patientId)}/invoices`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(input),
+      cache: "no-store",
+    },
+  ).then((body) => body.invoice);
+}
+
+/** Void an invoice / edit its notes (ADMIN, audited). */
+export function updateInvoice(id: string, patch: InvoiceUpdateInput): Promise<AdminInvoiceDetail> {
+  return requestJson<{ invoice: AdminInvoiceDetail }>(
+    `/api/admin/invoices/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(patch),
+      cache: "no-store",
+    },
+  ).then((body) => body.invoice);
+}
+
+/** Record a payment or a correction (ADMIN, audited; balance re-checked). */
+export function recordInvoicePayment(
+  invoiceId: string,
+  input: PaymentCreateInput,
+): Promise<{ payment: AdminInvoicePayment; paidPaise: number; status: InvoiceStatusKey }> {
+  return requestJson<{ payment: AdminInvoicePayment; paidPaise: number; status: InvoiceStatusKey }>(
+    `/api/admin/invoices/${encodeURIComponent(invoiceId)}/payments`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(input),
+      cache: "no-store",
+    },
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Clinic report (Phase D)
+ * ------------------------------------------------------------------ */
+
+export type ClinicReport = {
+  timezone: string;
+  from: string;
+  to: string;
+  billing: {
+    invoicedPaise: number;
+    receivedPaise: number;
+    outstandingPaise: number;
+    invoiceCount: number;
+    voidCount: number;
+    paymentCount: number;
+  };
+  lab: {
+    spendPaise: number;
+    orderCount: number;
+    openCount: number;
+    completedCount: number;
+  };
+};
+
+/** Date-range clinic report (ADMIN). Both bounds are `YYYY-MM-DD`. */
+export function fetchClinicReport(
+  from?: string,
+  to?: string,
+  signal?: AbortSignal,
+): Promise<ClinicReport> {
+  const search = toQueryString({ from, to });
+  return requestJson<{ report: ClinicReport }>(`/api/admin/reports?${search.toString()}`, {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+    ...(signal ? { signal } : {}),
+  }).then((body) => body.report);
 }

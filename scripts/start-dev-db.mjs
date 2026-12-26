@@ -21,6 +21,7 @@ import fs from "node:fs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dataDir = path.join(root, ".pgdata-local");
 const port = Number(process.env.DEV_DB_PORT ?? 55432);
+const DB_NAME = "the_good_dentist";
 
 const pg = new EmbeddedPostgres({
   databaseDir: dataDir,
@@ -30,20 +31,51 @@ const pg = new EmbeddedPostgres({
   persistent: true,
 });
 
+/**
+ * Create `the_good_dentist` as UTF8 if missing; warn (never drop!) if an
+ * existing database has a different encoding.
+ *
+ * The cluster's default encoding follows template1, which on Windows is
+ * WIN1252 — storing emoji or Devanagari text then fails with PostgreSQL
+ * error 22P05. `TEMPLATE template0 ENCODING 'UTF8'` pins UTF8 regardless
+ * of the platform default.
+ */
+async function ensureUtf8Database() {
+  const client = pg.getPgClient("postgres");
+  await client.connect();
+  try {
+    const existing = await client.query("SELECT 1 FROM pg_database WHERE datname = $1", [DB_NAME]);
+    if (existing.rowCount === 0) {
+      await client.query(`CREATE DATABASE "${DB_NAME}" TEMPLATE template0 ENCODING 'UTF8'`);
+      console.log(`created ${DB_NAME} with UTF8 encoding`);
+      return;
+    }
+    const enc = await client.query(
+      "SELECT pg_encoding_to_char(encoding) AS enc FROM pg_database WHERE datname = $1",
+      [DB_NAME],
+    );
+    const encoding = enc.rows[0]?.enc;
+    if (encoding !== "UTF8") {
+      console.warn(
+        `WARNING: ${DB_NAME} is ${encoding}, not UTF8 — emoji/Devanagari text will be rejected ` +
+          `(PostgreSQL 22P05). Recreate it with: DROP DATABASE ${DB_NAME}; ` +
+          `CREATE DATABASE ${DB_NAME} TEMPLATE template0 ENCODING 'UTF8'; then re-run ` +
+          `"npm run db:deploy && npm run db:seed".`,
+      );
+    }
+  } finally {
+    await client.end();
+  }
+}
+
 async function main() {
   if (!fs.existsSync(dataDir)) {
     await pg.initialise();
   }
   await pg.start();
-  try {
-    await pg.createDatabase("the_good_dentist");
-    console.log(`dev PostgreSQL ready on port ${port} (db: the_good_dentist)`);
-    console.log(`DATABASE_URL="postgres://postgres:postgres@localhost:${port}/the_good_dentist?sslmode=disable"`);
-  } catch (error) {
-    // createDatabase fails when the DB already exists — that's fine.
-    if (!String(error).includes("already exists")) throw error;
-    console.log(`dev PostgreSQL ready on port ${port} (db: the_good_dentist already existed)`);
-  }
+  await ensureUtf8Database();
+  console.log(`dev PostgreSQL ready on port ${port} (db: ${DB_NAME})`);
+  console.log(`DATABASE_URL="postgres://postgres:postgres@localhost:${port}/${DB_NAME}?sslmode=disable"`);
 
   if (!process.argv.includes("--detach")) {
     process.on("SIGINT", async () => {

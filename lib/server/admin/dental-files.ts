@@ -259,6 +259,9 @@ export async function initDentalFileUpload(
             originalName: input.originalName.slice(0, 255),
             contentType: input.contentType,
             byteSize: input.byteSize,
+            // Gallery grouping (Phase C); existing rows keep the OTHER
+            // default and are never reclassified automatically.
+            category: input.category ?? "OTHER",
             status: "PENDING",
             cleanupAfter: cleanupAfterFor(new Date()),
             uploadedBy: staffId,
@@ -488,6 +491,56 @@ export async function getDentalFileUrl(
   });
 
   return { url: signed.url, expiresAt: signed.expiresAt };
+}
+
+export type BatchUrlItem = { fileId: string; url: string; expiresAt: string };
+
+/**
+ * Batch variant of `getDentalFileUrl` for the patient gallery (Phase C):
+ * same per-file checks (row exists, record not soft-deleted, AVAILABLE)
+ * and the SAME `dentalfile.download` audit row per issued URL — a batch
+ * is a convenience, never an audit bypass. Unknown/unavailable ids are
+ * skipped silently (they are simply not part of the response), so one
+ * deleted image cannot fail a whole gallery refresh.
+ */
+export async function getDentalFileUrls(
+  fileIds: string[],
+  staffId: string,
+): Promise<BatchUrlItem[]> {
+  const prisma = requirePrisma();
+  const storage = requireStorage();
+
+  const files = await prisma.dentalFile.findMany({
+    where: { id: { in: fileIds }, status: "AVAILABLE", record: { deletedAt: null } },
+    select: { id: true, recordId: true, r2Key: true },
+  });
+
+  const items: BatchUrlItem[] = [];
+  for (const file of files) {
+    const signed = await storage.presignGet({
+      key: file.r2Key,
+      expiresInSeconds: URL_TTL_SECONDS,
+    });
+    items.push({ fileId: file.id, url: signed.url, expiresAt: signed.expiresAt });
+  }
+
+  if (items.length > 0) {
+    await prisma.auditLog.createMany({
+      data: items.map((item) => ({
+        staffId,
+        action: "dentalfile.download",
+        entityType: "DentalFile",
+        entityId: item.fileId,
+        metadata: {
+          recordId: files.find((file) => file.id === item.fileId)?.recordId ?? null,
+          expiresAt: item.expiresAt,
+          via: "gallery",
+        } satisfies Prisma.InputJsonValue,
+      })),
+    });
+  }
+
+  return items;
 }
 
 /* ------------------------------------------------------------------ *

@@ -17,7 +17,12 @@ import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 
 import { getPrisma } from "../db";
 import { getStorage } from "../storage";
-import type { AdminDentalRecordQuery, CreateDentalRecordInput, UpdateDentalRecordInput } from "../validation";
+import type {
+  AdminDentalRecordQuery,
+  CreateDentalRecordInput,
+  DentalImageCategoryKey,
+  UpdateDentalRecordInput,
+} from "../validation";
 import { AdminError } from "./dashboard";
 import { deleteRowBackedFile } from "./dental-delete";
 
@@ -57,6 +62,8 @@ export type AdminDentalFileItem = {
   contentType: string;
   byteSize: number;
   status: DentalFileStatusKey;
+  /** Gallery grouping (Phase C); legacy rows are OTHER. */
+  category: DentalImageCategoryKey;
   createdAt: string;
   updatedAt: string;
 };
@@ -68,7 +75,9 @@ export type AdminDentalRecordDetail = {
     patientId: string;
     patientName: string;
     treatmentDate: string;
+    chiefComplaints: string | null;
     diagnosis: string;
+    treatmentPlan: string | null;
     treatmentDetails: string;
     clinicalNotes: string | null;
     /** Author display name; null when the staff account was deleted. */
@@ -221,7 +230,9 @@ export async function getDentalRecord(id: string): Promise<AdminDentalRecordDeta
       id: true,
       patientId: true,
       treatmentDate: true,
+      chiefComplaints: true,
       diagnosis: true,
+      treatmentPlan: true,
       treatmentDetails: true,
       clinicalNotes: true,
       createdAt: true,
@@ -238,6 +249,7 @@ export async function getDentalRecord(id: string): Promise<AdminDentalRecordDeta
           contentType: true,
           byteSize: true,
           status: true,
+          category: true,
           createdAt: true,
           updatedAt: true,
         },
@@ -262,7 +274,9 @@ export async function getDentalRecord(id: string): Promise<AdminDentalRecordDeta
       patientId: record.patientId,
       patientName: record.patient.fullName,
       treatmentDate: dateKeyOf(record.treatmentDate),
+      chiefComplaints: record.chiefComplaints,
       diagnosis: record.diagnosis,
+      treatmentPlan: record.treatmentPlan,
       treatmentDetails: record.treatmentDetails,
       clinicalNotes: record.clinicalNotes,
       author: record.author?.fullName ?? null,
@@ -275,6 +289,7 @@ export async function getDentalRecord(id: string): Promise<AdminDentalRecordDeta
       contentType: file.contentType,
       byteSize: file.byteSize,
       status: file.status as DentalFileStatusKey,
+      category: file.category as DentalImageCategoryKey,
       createdAt: file.createdAt.toISOString(),
       updatedAt: file.updatedAt.toISOString(),
     })),
@@ -302,7 +317,9 @@ export async function createDentalRecord(
       data: {
         patientId: input.patientId,
         treatmentDate: dateOfKey(input.treatmentDate),
+        chiefComplaints: input.chiefComplaints?.trim() || null,
         diagnosis: input.diagnosis.trim(),
+        treatmentPlan: input.treatmentPlan?.trim() || null,
         treatmentDetails: input.treatmentDetails.trim(),
         clinicalNotes: input.clinicalNotes?.trim() || null,
         createdBy: staffId,
@@ -338,16 +355,25 @@ export async function updateDentalRecord(
     data.treatmentDate = dateOfKey(input.treatmentDate);
     fields.push("treatmentDate");
   }
+  if (input.chiefComplaints !== undefined) {
+    // `null` (and an empty string) CLEARS the field.
+    data.chiefComplaints = input.chiefComplaints?.trim() || null;
+    fields.push("chiefComplaints");
+  }
   if (input.diagnosis !== undefined) {
     data.diagnosis = input.diagnosis.trim();
     fields.push("diagnosis");
+  }
+  if (input.treatmentPlan !== undefined) {
+    data.treatmentPlan = input.treatmentPlan?.trim() || null;
+    fields.push("treatmentPlan");
   }
   if (input.treatmentDetails !== undefined) {
     data.treatmentDetails = input.treatmentDetails.trim();
     fields.push("treatmentDetails");
   }
   if (input.clinicalNotes !== undefined) {
-    data.clinicalNotes = input.clinicalNotes.trim() || null;
+    data.clinicalNotes = input.clinicalNotes?.trim() || null;
     fields.push("clinicalNotes");
   }
   if (fields.length === 0) {

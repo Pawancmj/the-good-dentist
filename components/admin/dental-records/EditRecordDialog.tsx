@@ -25,7 +25,9 @@ type EditRecordDialogProps = {
 
 export function EditRecordDialog({ detail, onClose, onSaved }: EditRecordDialogProps) {
   const [treatmentDate, setTreatmentDate] = useState(detail.record.treatmentDate);
+  const [chiefComplaints, setChiefComplaints] = useState(detail.record.chiefComplaints ?? "");
   const [diagnosis, setDiagnosis] = useState(detail.record.diagnosis);
+  const [treatmentPlan, setTreatmentPlan] = useState(detail.record.treatmentPlan ?? "");
   const [treatmentDetails, setTreatmentDetails] = useState(detail.record.treatmentDetails);
   const [clinicalNotes, setClinicalNotes] = useState(detail.record.clinicalNotes ?? "");
   const [busy, setBusy] = useState(false);
@@ -40,15 +42,22 @@ export function EditRecordDialog({ detail, onClose, onSaved }: EditRecordDialogP
     setFields({});
 
     // Send only what changed (the server rejects an empty patch).
-    const patch: Record<string, string> = {};
+    const patch: Record<string, string | null> = {};
     if (treatmentDate !== detail.record.treatmentDate) patch.treatmentDate = treatmentDate;
+    // A cleared optional field is sent as null — the key's presence clears it.
+    const nextComplaints = chiefComplaints.trim();
+    const prevComplaints = detail.record.chiefComplaints ?? "";
+    if (nextComplaints !== prevComplaints) patch.chiefComplaints = nextComplaints || null;
     if (diagnosis.trim() !== detail.record.diagnosis) patch.diagnosis = diagnosis.trim();
+    const nextPlan = treatmentPlan.trim();
+    const prevPlan = detail.record.treatmentPlan ?? "";
+    if (nextPlan !== prevPlan) patch.treatmentPlan = nextPlan || null;
     if (treatmentDetails.trim() !== detail.record.treatmentDetails) {
       patch.treatmentDetails = treatmentDetails.trim();
     }
     const nextNotes = clinicalNotes.trim();
     const prevNotes = detail.record.clinicalNotes ?? "";
-    if (nextNotes !== prevNotes) patch.clinicalNotes = nextNotes;
+    if (nextNotes !== prevNotes) patch.clinicalNotes = nextNotes || null;
 
     if (Object.keys(patch).length === 0) {
       setBusy(false);
@@ -102,7 +111,7 @@ export function EditRecordDialog({ detail, onClose, onSaved }: EditRecordDialogP
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4">
+        <form id="edit-record-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4">
           <div className="space-y-4">
             <div>
               <FieldLabel htmlFor="edit-date" required>
@@ -120,6 +129,19 @@ export function EditRecordDialog({ detail, onClose, onSaved }: EditRecordDialogP
             </div>
 
             <div>
+              <FieldLabel htmlFor="edit-complaints">Chief complaints</FieldLabel>
+              <Textarea
+                id="edit-complaints"
+                value={chiefComplaints}
+                onChange={(event) => setChiefComplaints(event.target.value)}
+                maxLength={10000}
+              />
+              {fields.chiefComplaints ? (
+                <FieldError id="edit-complaints-error">{fields.chiefComplaints}</FieldError>
+              ) : null}
+            </div>
+
+            <div>
               <FieldLabel htmlFor="edit-diagnosis" required>
                 Diagnosis
               </FieldLabel>
@@ -132,6 +154,19 @@ export function EditRecordDialog({ detail, onClose, onSaved }: EditRecordDialogP
               />
               {fields.diagnosis ? (
                 <FieldError id="edit-diagnosis-error">{fields.diagnosis}</FieldError>
+              ) : null}
+            </div>
+
+            <div>
+              <FieldLabel htmlFor="edit-plan">Treatment plan</FieldLabel>
+              <Textarea
+                id="edit-plan"
+                value={treatmentPlan}
+                onChange={(event) => setTreatmentPlan(event.target.value)}
+                maxLength={20000}
+              />
+              {fields.treatmentPlan ? (
+                <FieldError id="edit-plan-error">{fields.treatmentPlan}</FieldError>
               ) : null}
             </div>
 
@@ -183,11 +218,7 @@ export function EditRecordDialog({ detail, onClose, onSaved }: EditRecordDialogP
             size="sm"
             disabled={busy || !diagnosis.trim() || !treatmentDetails.trim() || !treatmentDate}
             aria-busy={busy}
-            onClick={(event) => {
-              event.preventDefault();
-              const form = (event.currentTarget as HTMLButtonElement).form;
-              if (form) void form.requestSubmit();
-            }}
+            form="edit-record-form"
           >
             {busy ? (
               <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />

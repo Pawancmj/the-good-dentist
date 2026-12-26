@@ -543,7 +543,7 @@ describeDb("Admin appointments + settings (real PostgreSQL)", () => {
     expect(method.headers.get("allow")).toBe("GET");
   });
 
-  /* ---------------- Settings (read-only) ---------------- */
+  /* ---------------- Settings (schedule read-only; template is PATCHable) ---------------- */
 
   it("settings returns the own profile + clinic schedule without any secrets", async () => {
     const unauth = await settingsGet(request("/api/admin/settings"));
@@ -591,7 +591,7 @@ describeDb("Admin appointments + settings (real PostgreSQL)", () => {
 
     const method = await settingsPost();
     expect(method.status).toBe(405);
-    expect(method.headers.get("allow")).toBe("GET");
+    expect(method.headers.get("allow")).toBe("GET, PATCH");
   });
 
   /* ---------------- Role access ---------------- */

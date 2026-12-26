@@ -33,7 +33,9 @@ export function CreateRecordDialog({ onClose, onCreated }: CreateRecordDialogPro
   const [patient, setPatient] = useState<AdminPatientListItem | null>(null);
 
   const [treatmentDate, setTreatmentDate] = useState("");
+  const [chiefComplaints, setChiefComplaints] = useState("");
   const [diagnosis, setDiagnosis] = useState("");
+  const [treatmentPlan, setTreatmentPlan] = useState("");
   const [treatmentDetails, setTreatmentDetails] = useState("");
   const [clinicalNotes, setClinicalNotes] = useState("");
 
@@ -74,7 +76,9 @@ export function CreateRecordDialog({ onClose, onCreated }: CreateRecordDialogPro
       const record = await createAdminDentalRecord({
         patientId: patient.id,
         treatmentDate,
+        ...(chiefComplaints.trim() ? { chiefComplaints: chiefComplaints.trim() } : {}),
         diagnosis: diagnosis.trim(),
+        ...(treatmentPlan.trim() ? { treatmentPlan: treatmentPlan.trim() } : {}),
         treatmentDetails: treatmentDetails.trim(),
         ...(clinicalNotes.trim() ? { clinicalNotes: clinicalNotes.trim() } : {}),
       });
@@ -124,7 +128,7 @@ export function CreateRecordDialog({ onClose, onCreated }: CreateRecordDialogPro
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4">
+        <form id="create-record-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4">
           <div className="space-y-4">
             {/* Patient picker */}
             <div>
@@ -217,6 +221,22 @@ export function CreateRecordDialog({ onClose, onCreated }: CreateRecordDialogPro
             </div>
 
             <div>
+              <FieldLabel htmlFor="record-complaints">
+                Chief complaints
+              </FieldLabel>
+              <Textarea
+                id="record-complaints"
+                value={chiefComplaints}
+                onChange={(event) => setChiefComplaints(event.target.value)}
+                placeholder="What the patient reported (pain, sensitivity, bleeding…) — optional"
+                maxLength={10000}
+              />
+              {fields.chiefComplaints ? (
+                <FieldError id="record-complaints-error">{fields.chiefComplaints}</FieldError>
+              ) : null}
+            </div>
+
+            <div>
               <FieldLabel htmlFor="record-diagnosis" required>
                 Diagnosis
               </FieldLabel>
@@ -230,6 +250,22 @@ export function CreateRecordDialog({ onClose, onCreated }: CreateRecordDialogPro
               />
               {fields.diagnosis ? (
                 <FieldError id="record-diagnosis-error">{fields.diagnosis}</FieldError>
+              ) : null}
+            </div>
+
+            <div>
+              <FieldLabel htmlFor="record-plan">
+                Treatment plan
+              </FieldLabel>
+              <Textarea
+                id="record-plan"
+                value={treatmentPlan}
+                onChange={(event) => setTreatmentPlan(event.target.value)}
+                placeholder="Planned treatment for this visit or follow-up — optional"
+                maxLength={20000}
+              />
+              {fields.treatmentPlan ? (
+                <FieldError id="record-plan-error">{fields.treatmentPlan}</FieldError>
               ) : null}
             </div>
 
@@ -285,11 +321,7 @@ export function CreateRecordDialog({ onClose, onCreated }: CreateRecordDialogPro
             size="sm"
             disabled={busy || !canSubmit}
             aria-busy={busy}
-            onClick={(event) => {
-              event.preventDefault();
-              const form = (event.currentTarget as HTMLButtonElement).form;
-              if (form) void form.requestSubmit();
-            }}
+            form="create-record-form"
           >
             {busy ? (
               <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />

@@ -86,7 +86,7 @@ export function RegisterPatientDialog({ onClose, onCreated }: RegisterPatientDia
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4">
+        <form id="register-patient-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4">
           <div className="space-y-4">
             <div>
               <FieldLabel htmlFor="patient-name" required>
@@ -150,15 +150,10 @@ export function RegisterPatientDialog({ onClose, onCreated }: RegisterPatientDia
           </Button>
           <Button
             type="submit"
-            form={undefined}
+            form="register-patient-form"
             size="sm"
             disabled={busy || !fullName.trim() || !phone.trim()}
             aria-busy={busy}
-            onClick={(event) => {
-              event.preventDefault();
-              const form = (event.currentTarget as HTMLButtonElement).form;
-              if (form) void form.requestSubmit();
-            }}
           >
             {busy ? (
               <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
