@@ -84,6 +84,9 @@ export async function wipeAllData(prisma: {
   invoiceItem: { deleteMany: (args: object) => Promise<unknown> };
   invoice: { deleteMany: (args: object) => Promise<unknown> };
   invoiceCounter: { deleteMany: (args: object) => Promise<unknown> };
+  laboratoryPayment: { deleteMany: (args: object) => Promise<unknown> };
+  laboratory: { deleteMany: (args: object) => Promise<unknown> };
+  labSampleCounter: { deleteMany: (args: object) => Promise<unknown> };
   appointmentReminder: { deleteMany: (args: object) => Promise<unknown> };
   dentalFile: { deleteMany: (args: object) => Promise<unknown> };
   dentalRecord: { deleteMany: (args: object) => Promise<unknown> };
@@ -103,6 +106,9 @@ export async function wipeAllData(prisma: {
   await prisma.invoiceItem.deleteMany({});
   await prisma.invoice.deleteMany({});
   await prisma.invoiceCounter.deleteMany({});
+  await prisma.laboratoryPayment.deleteMany({});
+  await prisma.laboratory.deleteMany({});
+  await prisma.labSampleCounter.deleteMany({});
   await prisma.appointmentReminder.deleteMany({});
   await prisma.dentalFile.deleteMany({});
   await prisma.dentalRecord.deleteMany({});

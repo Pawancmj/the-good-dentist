@@ -3,29 +3,35 @@
 /**
  * Lab Work tab (Phase C) — laboratory work orders for one patient.
  *
- *  - List + create + status changes only live here; every mutation goes
- *    through the ADMIN-only API (requireRole re-checks) and is audited
- *    server-side with an append-only status history.
- *  - Money is displayed from integer paise (never parsed back from a
- *    formatted string); the dialog converts ₹ input → paise once.
+ *  - Compact patient-profile view of the SAME samples the Laboratory
+ *    page manages: the list + status history live here, while create and
+ *    edit delegate to the shared LabSampleForm (registry dropdown, inline
+ *    "Add New Lab", received-date status rule) with the patient fixed.
+ *  - Every mutation goes through the ADMIN-only API (requireRole
+ *    re-checks) and is audited server-side with an append-only status
+ *    history.
  *  - STAFF sees a locked placeholder — the API would 403 anyway, and the
  *    server never sends lab data to limited sessions.
  *
  * Data flow: ONE fetch key (patient id + reload token); stale responses
- * can never render for a newer query.
+ * can never render for a newer query. The laboratory registry shares the
+ * key so counts, list and dropdown options refresh together.
  */
 
 import { FlaskConical, LoaderCircle, Lock, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
+import { LabSampleForm } from "@/components/admin/laboratory/LabSampleForm";
 import { Button } from "@/components/ui/button";
-import { FieldError, FieldLabel, Input, Select, Textarea } from "@/components/ui/field";
+import { FieldLabel, Select, Textarea } from "@/components/ui/field";
 import {
   ApiClientError,
-  createPatientLabWork,
+  fetchLaboratories,
   fetchPatientLabWorks,
   updateLabWorkOrder,
   type AdminLabWorkItem,
+  type AdminLaboratory,
+  type LabSampleStatusKey,
   type LabWorkStatusKey,
 } from "@/lib/client/admin";
 import { formatClinicDate } from "@/lib/client/format";
@@ -36,6 +42,11 @@ type DataState =
   | { fetchKey: string; status: "error"; message: string }
   | { fetchKey: string; status: "ready"; labWorks: AdminLabWorkItem[] };
 
+type LaboratoriesState =
+  | { fetchKey: string; status: "loading" }
+  | { fetchKey: string; status: "error"; message: string }
+  | { fetchKey: string; status: "ready"; laboratories: AdminLaboratory[] };
+
 type PatientLabWorkTabProps = {
   patientId: string;
   /** IANA clinic timezone — all date rendering uses this, never the browser. */
@@ -44,16 +55,18 @@ type PatientLabWorkTabProps = {
   canManage: boolean;
 };
 
-const STATUS_LABELS: Record<LabWorkStatusKey, string> = {
+const STATUS_LABELS: Record<LabSampleStatusKey, string> = {
   PENDING: "Pending",
   IN_PROGRESS: "In progress",
   COMPLETED: "Completed",
+  RECEIVED: "Received",
 };
 
-const STATUS_CLASSES: Record<LabWorkStatusKey, string> = {
+const STATUS_CLASSES: Record<LabSampleStatusKey, string> = {
   PENDING: "border-amber-200 bg-amber-50 text-amber-700",
   IN_PROGRESS: "border-primary/25 bg-mint text-primary-deep",
   COMPLETED: "border-line bg-line-soft text-muted",
+  RECEIVED: "border-emerald-200 bg-emerald-50 text-emerald-700",
 };
 
 /** Integer paise → `₹1,234.56` (Indian digit grouping). */
@@ -102,6 +115,45 @@ export function PatientLabWorkTab({ patientId, timezone, canManage }: PatientLab
 
   const current = data && data.fetchKey === fetchKey ? data : null;
   const reload = useCallback(() => setReloadToken((token) => token + 1), []);
+
+  /* ---------------- laboratory registry (for the shared form) ---------------- */
+
+  const [labs, setLabs] = useState<LaboratoriesState | null>(null);
+
+  useEffect(() => {
+    if (!canManage) return;
+    const controller = new AbortController();
+    fetchLaboratories(controller.signal)
+      .then((laboratories) => {
+        if (controller.signal.aborted) return;
+        setLabs({ fetchKey, status: "ready", laboratories });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        setLabs({
+          fetchKey,
+          status: "error",
+          message:
+            error instanceof ApiClientError
+              ? error.message
+              : "Could not load the laboratory registry.",
+        });
+      });
+    return () => controller.abort();
+  }, [fetchKey, canManage]);
+
+  const currentLabs = labs && labs.fetchKey === fetchKey ? labs : null;
+  const laboratoryList =
+    currentLabs?.status === "ready" ? currentLabs.laboratories : null;
+  const labsError = currentLabs?.status === "error" ? currentLabs.message : null;
+
+  /** One handler for every dialog: close, acknowledge, refetch both lists. */
+  const saved = useCallback((message: string) => {
+    setDialog(null);
+    setNotice(message);
+    setReloadToken((token) => token + 1);
+  }, []);
 
   /* ---------------- render ---------------- */
 
@@ -159,12 +211,36 @@ export function PatientLabWorkTab({ patientId, timezone, canManage }: PatientLab
       <TabHeader
         count={labWorks.length}
         action={
-          <Button size="sm" onClick={() => setDialog({ kind: "create" })}>
+          <Button
+            size="sm"
+            onClick={() => setDialog({ kind: "create" })}
+            disabled={laboratoryList === null}
+            title={
+              laboratoryList === null
+                ? labsError
+                  ? "Laboratory registry unavailable"
+                  : "Loading laboratory registry…"
+                : undefined
+            }
+          >
             <Plus aria-hidden="true" className="size-4" />
-            New order
+            Register sample
           </Button>
         }
       />
+
+      {labsError ? (
+        <div
+          role="alert"
+          className="mx-5 mt-4 flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
+          <span>Could not load the laboratory registry — {labsError}</span>
+          <Button variant="outline" size="sm" onClick={reload}>
+            <RefreshCw aria-hidden="true" className="size-4" />
+            Try again
+          </Button>
+        </div>
+      ) : null}
 
       {notice ? (
         <div
@@ -194,10 +270,16 @@ export function PatientLabWorkTab({ patientId, timezone, canManage }: PatientLab
               <li key={item.id} className="rounded-xl border border-line bg-white p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-ink">{item.labName}</p>
+                    <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-ink">
+                      {item.labName}
+                      <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] font-semibold text-muted tabular-nums">
+                        {item.sampleId}
+                      </span>
+                    </p>
                     <p className="mt-0.5 text-xs text-muted">
                       Sent {item.dateSent}
                       {item.expectedDate ? ` · expected ${item.expectedDate}` : ""}
+                      {item.receivedOn ? ` · received ${item.receivedOn}` : ""}
                       {item.labContact ? ` · ${item.labContact}` : ""}
                     </p>
                   </div>
@@ -270,27 +352,21 @@ export function PatientLabWorkTab({ patientId, timezone, canManage }: PatientLab
       </div>
 
       {dialog?.kind === "create" ? (
-        <LabWorkDialog
+        <LabSampleForm
           patientId={patientId}
+          laboratories={laboratoryList ?? []}
           onClose={() => setDialog(null)}
-          onSaved={(message) => {
-            setDialog(null);
-            setNotice(message);
-            reload();
-          }}
+          onSaved={saved}
         />
       ) : null}
 
       {dialog?.kind === "edit" ? (
-        <LabWorkDialog
+        <LabSampleForm
           patientId={patientId}
           initial={dialog.item}
+          laboratories={laboratoryList ?? []}
           onClose={() => setDialog(null)}
-          onSaved={(message) => {
-            setDialog(null);
-            setNotice(message);
-            reload();
-          }}
+          onSaved={saved}
         />
       ) : null}
 
@@ -298,11 +374,7 @@ export function PatientLabWorkTab({ patientId, timezone, canManage }: PatientLab
         <StatusDialog
           item={dialog.item}
           onClose={() => setDialog(null)}
-          onSaved={(message) => {
-            setDialog(null);
-            setNotice(message);
-            reload();
-          }}
+          onSaved={saved}
         />
       ) : null}
     </section>
@@ -331,264 +403,6 @@ function TabHeader({ count, action }: { count: number | null; action: React.Reac
  * Dialogs
  * ------------------------------------------------------------------ */
 
-/** ₹ input → integer paise (two decimals, rounded — never a float stored). */
-function rupeesToPaise(value: string): number | null {
-  const trimmed = value.trim();
-  if (trimmed === "") return 0;
-  const rupees = Number(trimmed);
-  if (!Number.isFinite(rupees) || rupees < 0) return null;
-  return Math.round(rupees * 100);
-}
-
-function LabWorkDialog({
-  patientId,
-  initial,
-  onClose,
-  onSaved,
-}: {
-  patientId: string;
-  initial?: AdminLabWorkItem;
-  onClose: () => void;
-  onSaved: (message: string) => void;
-}) {
-  const isEdit = Boolean(initial);
-  const [labName, setLabName] = useState(initial?.labName ?? "");
-  const [labContact, setLabContact] = useState(initial?.labContact ?? "");
-  const [instructions, setInstructions] = useState(initial?.instructions ?? "");
-  const [dateSent, setDateSent] = useState(initial?.dateSent ?? "");
-  const [expectedDate, setExpectedDate] = useState(initial?.expectedDate ?? "");
-  const [cost, setCost] = useState(
-    initial ? (initial.costPaise / 100).toString() : "",
-  );
-  const [busy, setBusy] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [fields, setFields] = useState<Record<string, string>>({});
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    const costPaise = rupeesToPaise(cost);
-    if (costPaise === null) {
-      setFormError("Enter a valid cost.");
-      return;
-    }
-    setBusy(true);
-    setFormError(null);
-    setFields({});
-    try {
-      if (initial) {
-        // Partial update: only send what changed (the server rejects an
-        // empty patch); dateSent is immutable after creation.
-        const patch: Record<string, unknown> = {};
-        if (labName.trim() !== initial.labName) patch.labName = labName.trim();
-        const nextContact = labContact.trim();
-        const prevContact = initial.labContact ?? "";
-        if (nextContact !== prevContact) patch.labContact = nextContact || null;
-        if (instructions.trim() !== initial.instructions) {
-          patch.instructions = instructions.trim();
-        }
-        const nextExpected = expectedDate;
-        const prevExpected = initial.expectedDate ?? "";
-        if (nextExpected !== prevExpected) patch.expectedDate = nextExpected || null;
-        if (costPaise !== initial.costPaise) patch.costPaise = costPaise;
-        if (Object.keys(patch).length === 0) {
-          setBusy(false);
-          setFormError("Nothing changed — edit a field before saving.");
-          return;
-        }
-        await updateLabWorkOrder(initial.id, patch);
-        onSaved("Lab work order updated.");
-      } else {
-        await createPatientLabWork(patientId, {
-          labName: labName.trim(),
-          ...(labContact.trim() ? { labContact: labContact.trim() } : {}),
-          instructions: instructions.trim(),
-          dateSent,
-          ...(expectedDate ? { expectedDate } : {}),
-          costPaise,
-        });
-        onSaved("Lab work order created.");
-      }
-    } catch (error) {
-      if (error instanceof ApiClientError) {
-        setFormError(error.fields ? null : error.message);
-        setFields(error.fields ?? {});
-      } else {
-        setFormError("Could not save the lab work order. Please try again.");
-      }
-      setBusy(false);
-    }
-  }
-
-  const canSubmit =
-    Boolean(labName.trim()) &&
-    Boolean(instructions.trim()) &&
-    (isEdit || Boolean(dateSent));
-
-  return (
-    <div
-      className="fixed inset-0 z-[70] flex items-end justify-center bg-ink/50 backdrop-blur-sm sm:items-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={isEdit ? "Edit lab work order" : "New lab work order"}
-      onClick={onClose}
-    >
-      <div
-        className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl bg-white shadow-lift sm:rounded-2xl"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold text-ink">
-              <FlaskConical aria-hidden="true" className="size-5 text-primary" />
-              {isEdit ? "Edit lab work order" : "New lab work order"}
-            </h2>
-            <p className="mt-0.5 text-sm text-muted">
-              {isEdit ? initial?.labName : "Work sent to an external laboratory."}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close dialog"
-            className="flex size-9 items-center justify-center rounded-xl border border-line text-ink transition-colors hover:bg-line-soft"
-          >
-            <X aria-hidden="true" className="size-4" />
-          </button>
-        </div>
-
-        <form id="lab-work-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4">
-          <div className="space-y-4">
-            <div>
-              <FieldLabel htmlFor="lab-name" required>
-                Lab name
-              </FieldLabel>
-              <Input
-                id="lab-name"
-                value={labName}
-                onChange={(event) => setLabName(event.target.value)}
-                placeholder="e.g. Precision Dental Lab"
-                maxLength={200}
-                autoComplete="off"
-              />
-              {fields.labName ? <FieldError id="lab-name-error">{fields.labName}</FieldError> : null}
-            </div>
-
-            <div>
-              <FieldLabel htmlFor="lab-contact">Lab contact</FieldLabel>
-              <Input
-                id="lab-contact"
-                value={labContact}
-                onChange={(event) => setLabContact(event.target.value)}
-                placeholder="Phone and/or email"
-                maxLength={200}
-                autoComplete="off"
-              />
-              {fields.labContact ? (
-                <FieldError id="lab-contact-error">{fields.labContact}</FieldError>
-              ) : null}
-            </div>
-
-            <div>
-              <FieldLabel htmlFor="lab-instructions" required>
-                Instructions
-              </FieldLabel>
-              <Textarea
-                id="lab-instructions"
-                value={instructions}
-                onChange={(event) => setInstructions(event.target.value)}
-                placeholder="Prescription / work details sent to the lab…"
-                maxLength={5000}
-              />
-              {fields.instructions ? (
-                <FieldError id="lab-instructions-error">{fields.instructions}</FieldError>
-              ) : null}
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              {!isEdit ? (
-                <div>
-                  <FieldLabel htmlFor="lab-sent" required>
-                    Date sent
-                  </FieldLabel>
-                  <Input
-                    id="lab-sent"
-                    type="date"
-                    value={dateSent}
-                    onChange={(event) => setDateSent(event.target.value)}
-                  />
-                  {fields.dateSent ? (
-                    <FieldError id="lab-sent-error">{fields.dateSent}</FieldError>
-                  ) : null}
-                </div>
-              ) : null}
-
-              <div>
-                <FieldLabel htmlFor="lab-expected">Expected date</FieldLabel>
-                <Input
-                  id="lab-expected"
-                  type="date"
-                  value={expectedDate}
-                  onChange={(event) => setExpectedDate(event.target.value)}
-                />
-                {fields.expectedDate ? (
-                  <FieldError id="lab-expected-error">{fields.expectedDate}</FieldError>
-                ) : null}
-              </div>
-
-              <div>
-                <FieldLabel htmlFor="lab-cost">Cost (₹)</FieldLabel>
-                <Input
-                  id="lab-cost"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  inputMode="decimal"
-                  value={cost}
-                  onChange={(event) => setCost(event.target.value)}
-                  placeholder="0"
-                />
-                {fields.costPaise ? (
-                  <FieldError id="lab-cost-error">{fields.costPaise}</FieldError>
-                ) : null}
-              </div>
-            </div>
-          </div>
-
-          {formError ? (
-            <p
-              role="alert"
-              className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
-            >
-              {formError}
-            </p>
-          ) : null}
-        </form>
-
-        <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-4">
-          <Button type="button" variant="ghost" size="sm" onClick={onClose} disabled={busy}>
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            size="sm"
-            disabled={busy || !canSubmit}
-            aria-busy={busy}
-            form="lab-work-form"
-          >
-            {busy ? (
-              <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
-            ) : (
-              <FlaskConical aria-hidden="true" className="size-4" />
-            )}
-            {isEdit ? "Save changes" : "Create order"}
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function StatusDialog({
   item,
   onClose,
@@ -598,12 +412,17 @@ function StatusDialog({
   onClose: () => void;
   onSaved: (message: string) => void;
 }) {
-  const [status, setStatus] = useState<LabWorkStatusKey>(item.status);
+  const [status, setStatus] = useState<LabSampleStatusKey>(item.status);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const statusChanged = status !== item.status;
+  // Server invariant: while a received date is set the status IS RECEIVED
+  // — manual changes are rejected (409) until the date is cleared in Edit.
+  const statusLocked = item.receivedOn !== null;
+  // RECEIVED is never posted directly (it is derived from `receivedOn`).
+  const selectable = status !== "RECEIVED";
+  const statusChanged = !statusLocked && selectable && status !== item.status;
   const canSubmit = statusChanged || note.trim().length > 0;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -613,7 +432,7 @@ function StatusDialog({
     setFormError(null);
     try {
       await updateLabWorkOrder(item.id, {
-        ...(statusChanged ? { status } : {}),
+        ...(statusChanged ? { status: status as LabWorkStatusKey } : {}),
         ...(note.trim() ? { statusNote: note.trim() } : {}),
       });
       onSaved("Lab work status updated.");
@@ -662,12 +481,19 @@ function StatusDialog({
             <Select
               id="status-select"
               value={status}
-              onChange={(event) => setStatus(event.target.value as LabWorkStatusKey)}
+              disabled={statusLocked}
+              onChange={(event) => setStatus(event.target.value as LabSampleStatusKey)}
             >
               <option value="PENDING">Pending</option>
               <option value="IN_PROGRESS">In progress</option>
               <option value="COMPLETED">Completed</option>
             </Select>
+            {statusLocked ? (
+              <p className="mt-1.5 text-xs text-muted">
+                Received on {item.receivedOn} — the status follows the received date.
+                Clear that date in Edit to change it manually.
+              </p>
+            ) : null}
           </div>
 
           <div>

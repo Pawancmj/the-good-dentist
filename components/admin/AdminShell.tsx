@@ -14,11 +14,13 @@
 
 import {
   CalendarDays,
+  FlaskConical,
   LayoutDashboard,
   LoaderCircle,
   LogOut,
   Menu,
   Package,
+  ReceiptText,
   Settings,
   Stethoscope,
   Users,
@@ -49,6 +51,9 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/admin/appointments", label: "Appointments", icon: CalendarDays },
   { href: "/admin/patients", label: "Patients", icon: Users },
   { href: "/admin/dental-records", label: "Dental Records", icon: Stethoscope, adminOnly: true },
+  // Modules 1–6 (Dec 28 spec): laboratory management + advanced billing.
+  { href: "/admin/laboratory", label: "Laboratory", icon: FlaskConical, adminOnly: true },
+  { href: "/admin/invoices", label: "Invoices", icon: ReceiptText, adminOnly: true },
   { href: "/admin/inventory", label: "Inventory", icon: Package, phase: "Phase E" },
   { href: "/admin/settings", label: "Settings", icon: Settings },
 ];

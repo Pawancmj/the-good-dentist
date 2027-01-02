@@ -22,8 +22,11 @@
 
 import {
   Ban,
+  FileText,
   LoaderCircle,
   Lock,
+  MessageCircle,
+  Pencil,
   Plus,
   Receipt,
   RefreshCw,
@@ -32,11 +35,13 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
+import { InvoicePdfDialog } from "@/components/admin/invoices/InvoicePdfDialog";
+import { InvoiceShareDialog } from "@/components/admin/invoices/InvoiceShareDialog";
+import { InvoiceWizard } from "@/components/admin/invoices/InvoiceWizard";
 import { Button } from "@/components/ui/button";
 import { FieldError, FieldLabel, Input, Select } from "@/components/ui/field";
 import {
   ApiClientError,
-  createPatientInvoice,
   fetchPatientInvoices,
   recordInvoicePayment,
   updateInvoice,
@@ -62,6 +67,7 @@ type PatientInvoicesTabProps = {
 };
 
 const STATUS_LABELS: Record<InvoiceStatusKey, string> = {
+  DRAFT: "Draft",
   UNPAID: "Unpaid",
   PARTIALLY_PAID: "Partially paid",
   PAID: "Paid",
@@ -69,6 +75,7 @@ const STATUS_LABELS: Record<InvoiceStatusKey, string> = {
 };
 
 const STATUS_CLASSES: Record<InvoiceStatusKey, string> = {
+  DRAFT: "border-slate-200 bg-slate-50 text-slate-600",
   UNPAID: "border-amber-200 bg-amber-50 text-amber-700",
   PARTIALLY_PAID: "border-primary/25 bg-mint text-primary-deep",
   PAID: "border-emerald-200 bg-emerald-50 text-emerald-700",
@@ -108,9 +115,11 @@ export function PatientInvoicesTab({ patientId, timezone, canManage }: PatientIn
   const [notice, setNotice] = useState<string | null>(null);
   const [dialog, setDialog] = useState<
     | null
-    | { kind: "create" }
+    | { kind: "wizard"; draftId?: string; initialPatientId?: string }
     | { kind: "payment"; invoice: AdminInvoiceDetail; corrects?: AdminInvoicePayment }
     | { kind: "void"; invoice: AdminInvoiceDetail }
+    | { kind: "pdf"; invoice: AdminInvoiceDetail }
+    | { kind: "share"; invoice: AdminInvoiceDetail }
   >(null);
 
   const fetchKey = useMemo(
@@ -209,10 +218,21 @@ export function PatientInvoicesTab({ patientId, timezone, canManage }: PatientIn
       <TabHeader
         count={invoices.length}
         action={
-          <Button size="sm" onClick={() => setDialog({ kind: "create" })}>
-            <Plus aria-hidden="true" className="size-4" />
-            New invoice
-          </Button>
+          <div className="flex items-center gap-2">
+            <a
+              href="/admin/invoices"
+              className="text-xs font-medium text-primary hover:underline"
+            >
+              All invoices
+            </a>
+            <Button
+              size="sm"
+              onClick={() => setDialog({ kind: "wizard", initialPatientId: patientId })}
+            >
+              <Plus aria-hidden="true" className="size-4" />
+              New invoice
+            </Button>
+          </div>
         }
       />
 
@@ -362,7 +382,19 @@ export function PatientInvoicesTab({ patientId, timezone, canManage }: PatientIn
                       : `Last updated ${formatClinicDate(invoice.updatedAt, timezone)}`}
                   </p>
                   <div className="flex items-center gap-2">
-                    {invoice.status !== "VOID" && invoice.balancePaise > 0 ? (
+                    {invoice.status === "DRAFT" ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setDialog({ kind: "wizard", draftId: invoice.id })}
+                      >
+                        <Pencil aria-hidden="true" className="size-4" />
+                        Continue editing
+                      </Button>
+                    ) : null}
+                    {invoice.status !== "DRAFT" &&
+                    invoice.status !== "VOID" &&
+                    invoice.balancePaise > 0 ? (
                       <Button
                         variant="outline"
                         size="sm"
@@ -382,6 +414,26 @@ export function PatientInvoicesTab({ patientId, timezone, canManage }: PatientIn
                         Void
                       </Button>
                     ) : null}
+                    <button
+                      type="button"
+                      onClick={() => setDialog({ kind: "pdf", invoice })}
+                      aria-label={`Open PDF for ${invoice.invoiceNumber}`}
+                      title="PDF preview"
+                      className="flex size-8 items-center justify-center rounded-lg border border-line bg-white text-ink transition-colors hover:bg-mint"
+                    >
+                      <FileText aria-hidden="true" className="size-3.5" />
+                    </button>
+                    {invoice.status !== "DRAFT" && invoice.status !== "VOID" ? (
+                      <button
+                        type="button"
+                        onClick={() => setDialog({ kind: "share", invoice })}
+                        aria-label={`Share invoice ${invoice.invoiceNumber} on WhatsApp`}
+                        title="Share on WhatsApp"
+                        className="flex size-8 items-center justify-center rounded-lg border border-line bg-white text-ink transition-colors hover:bg-mint"
+                      >
+                        <MessageCircle aria-hidden="true" className="size-3.5" />
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               </li>
@@ -390,11 +442,32 @@ export function PatientInvoicesTab({ patientId, timezone, canManage }: PatientIn
         )}
       </div>
 
-      {dialog?.kind === "create" ? (
-        <CreateInvoiceDialog
-          patientId={patientId}
+      {dialog?.kind === "wizard" ? (
+        <InvoiceWizard
+          draftId={dialog.draftId}
+          initialPatientId={dialog.initialPatientId}
           onClose={() => setDialog(null)}
-          onSaved={saved}
+          onSaved={(invoice, message) => {
+            setDialog(null);
+            setNotice(message);
+            reload();
+          }}
+        />
+      ) : null}
+
+      {dialog?.kind === "pdf" ? (
+        <InvoicePdfDialog
+          invoiceId={dialog.invoice.id}
+          invoiceNumber={dialog.invoice.invoiceNumber}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+
+      {dialog?.kind === "share" ? (
+        <InvoiceShareDialog
+          invoiceId={dialog.invoice.id}
+          invoiceNumber={dialog.invoice.invoiceNumber}
+          onClose={() => setDialog(null)}
         />
       ) : null}
 
@@ -493,256 +566,6 @@ function DialogFrame({
         <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-4">{footer}</div>
       </div>
     </div>
-  );
-}
-
-/* ------------------------------------------------------------------ *
- * Create invoice
- * ------------------------------------------------------------------ */
-
-type DraftLine = { key: number; description: string; quantity: string; unitRupees: string };
-
-let lineSeq = 0;
-
-function CreateInvoiceDialog({
-  patientId,
-  onClose,
-  onSaved,
-}: {
-  patientId: string;
-  onClose: () => void;
-  onSaved: (message: string) => void;
-}) {
-  const [invoiceDate, setInvoiceDate] = useState(todayKey());
-  const [notes, setNotes] = useState("");
-  const [lines, setLines] = useState<DraftLine[]>([
-    { key: lineSeq++, description: "", quantity: "1", unitRupees: "" },
-  ]);
-  const [busy, setBusy] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [fields, setFields] = useState<Record<string, string>>({});
-
-  const linePaise = (line: DraftLine): number | null => {
-    const quantity = Number(line.quantity);
-    const unit = rupeesToPaise(line.unitRupees);
-    if (!Number.isInteger(quantity) || quantity < 1 || unit === null) return null;
-    return quantity * unit;
-  };
-
-  const totalPaise = lines.reduce<number | null>((sum, line) => {
-    const amount = linePaise(line);
-    if (sum === null || amount === null) return null;
-    return sum + amount;
-  }, 0);
-
-  const allValid =
-    invoiceDate !== "" &&
-    totalPaise !== null &&
-    lines.every((line) => {
-      const amount = linePaise(line);
-      return line.description.trim() !== "" && amount !== null && amount > 0;
-    });
-
-  function updateLine(key: number, patch: Partial<DraftLine>) {
-    setLines((previous) =>
-      previous.map((line) => (line.key === key ? { ...line, ...patch } : line)),
-    );
-  }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy || !allValid || totalPaise === null) return;
-    setBusy(true);
-    setFormError(null);
-    setFields({});
-    try {
-      await createPatientInvoice(patientId, {
-        invoiceDate,
-        ...(notes.trim() ? { notes: notes.trim() } : {}),
-        items: lines.map((line) => ({
-          description: line.description.trim(),
-          quantity: Number(line.quantity),
-          unitPricePaise: rupeesToPaise(line.unitRupees) ?? 0,
-        })),
-      });
-      onSaved("Invoice created.");
-    } catch (error) {
-      if (error instanceof ApiClientError) {
-        setFormError(error.fields ? null : error.message);
-        setFields(error.fields ?? {});
-      } else {
-        setFormError("Could not create the invoice. Please try again.");
-      }
-      setBusy(false);
-    }
-  }
-
-  return (
-    <DialogFrame
-      title="New invoice"
-      subtitle="Line items only — the total is computed on the server."
-      icon={<Receipt aria-hidden="true" className="size-5 text-primary" />}
-      onClose={onClose}
-      wide
-      footer={
-        <>
-          <Button type="button" variant="ghost" size="sm" onClick={onClose} disabled={busy}>
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            size="sm"
-            disabled={busy || !allValid}
-            aria-busy={busy}
-            form="create-invoice-form"
-          >
-            {busy ? <LoaderCircle aria-hidden="true" className="size-4 animate-spin" /> : null}
-            Create invoice
-          </Button>
-        </>
-      }
-    >
-      <form id="create-invoice-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4">
-        <div className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <FieldLabel htmlFor="invoice-date" required>
-                Invoice date
-              </FieldLabel>
-              <Input
-                id="invoice-date"
-                type="date"
-                value={invoiceDate}
-                onChange={(event) => setInvoiceDate(event.target.value)}
-              />
-              {fields.invoiceDate ? (
-                <FieldError id="invoice-date-error">{fields.invoiceDate}</FieldError>
-              ) : null}
-            </div>
-            <div>
-              <FieldLabel htmlFor="invoice-notes">Notes</FieldLabel>
-              <Input
-                id="invoice-notes"
-                value={notes}
-                onChange={(event) => setNotes(event.target.value)}
-                placeholder="Optional note on the invoice"
-                maxLength={5000}
-              />
-            </div>
-          </div>
-
-          <div>
-            <div className="mb-2 flex items-center justify-between">
-              <FieldLabel htmlFor={`line-desc-${lines[0]?.key ?? 0}`}>Line items</FieldLabel>
-              <button
-                type="button"
-                className="flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-                onClick={() =>
-                  setLines((previous) => [
-                    ...previous,
-                    { key: lineSeq++, description: "", quantity: "1", unitRupees: "" },
-                  ])
-                }
-              >
-                <Plus aria-hidden="true" className="size-3.5" />
-                Add line
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              {lines.map((line, index) => (
-                <div
-                  key={line.key}
-                  className="rounded-xl border border-line bg-line-soft/40 p-3"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">
-                      Line {index + 1}
-                    </span>
-                    {lines.length > 1 ? (
-                      <button
-                        type="button"
-                        aria-label={`Remove line ${index + 1}`}
-                        className="text-muted hover:text-red-600"
-                        onClick={() =>
-                          setLines((previous) => previous.filter((item) => item.key !== line.key))
-                        }
-                      >
-                        <X aria-hidden="true" className="size-3.5" />
-                      </button>
-                    ) : null}
-                  </div>
-                  <div className="mt-2 grid gap-3 sm:grid-cols-[1fr_5rem_7rem]">
-                    <div>
-                      <FieldLabel htmlFor={`line-desc-${line.key}`} required>
-                        Description
-                      </FieldLabel>
-                      <Input
-                        id={`line-desc-${line.key}`}
-                        value={line.description}
-                        onChange={(event) => updateLine(line.key, { description: event.target.value })}
-                        placeholder="e.g. Zirconia crown 36"
-                        maxLength={500}
-                      />
-                    </div>
-                    <div>
-                      <FieldLabel htmlFor={`line-qty-${line.key}`} required>
-                        Qty
-                      </FieldLabel>
-                      <Input
-                        id={`line-qty-${line.key}`}
-                        type="number"
-                        min={1}
-                        step={1}
-                        value={line.quantity}
-                        onChange={(event) => updateLine(line.key, { quantity: event.target.value })}
-                      />
-                    </div>
-                    <div>
-                      <FieldLabel htmlFor={`line-price-${line.key}`} required>
-                        Unit (₹)
-                      </FieldLabel>
-                      <Input
-                        id={`line-price-${line.key}`}
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        inputMode="decimal"
-                        value={line.unitRupees}
-                        onChange={(event) => updateLine(line.key, { unitRupees: event.target.value })}
-                        placeholder="0"
-                      />
-                    </div>
-                  </div>
-                  <p className="mt-1.5 text-right text-xs text-muted tabular-nums">
-                    Line total:{" "}
-                    <span className="font-semibold text-ink">
-                      {linePaise(line) === null ? "—" : formatPaise(linePaise(line) as number)}
-                    </span>
-                  </p>
-                </div>
-              ))}
-            </div>
-
-            <p className="mt-2 text-right text-sm text-ink">
-              Invoice total:{" "}
-              <span className="font-semibold tabular-nums">
-                {totalPaise === null ? "—" : formatPaise(totalPaise)}
-              </span>
-            </p>
-          </div>
-        </div>
-
-        {formError ? (
-          <p
-            role="alert"
-            className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
-          >
-            {formError}
-          </p>
-        ) : null}
-      </form>
-    </DialogFrame>
   );
 }
 

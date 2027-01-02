@@ -407,9 +407,21 @@ export const galleryUrlBatchSchema = z
 
 export type GalleryUrlBatchInput = z.infer<typeof galleryUrlBatchSchema>;
 
-/** POST /api/admin/patients/[id]/lab-work — create a lab work order. */
+/** Whether the CLINIC has paid the lab (the ledger records the money). */
+export const LAB_PAYMENT_STATUSES = ["UNPAID", "PAID"] as const;
+export const labPaymentStatusSchema = z.enum(LAB_PAYMENT_STATUSES);
+export type LabPaymentStatusKey = z.infer<typeof labPaymentStatusSchema>;
+
+/** POST /api/admin/patients/[id]/lab-work — create a lab work order.
+ *  Also POST /api/admin/lab/samples — the same body plus `patientId`
+ *  (validated by the route-level schema). `labId` links the registry
+ *  entry; `labName` remains the required display snapshot (the client
+ *  sends the selected lab's name — the server re-reads it when `labId`
+ *  is present, so the snapshot can never disagree with the registry). */
 export const createLabWorkSchema = z
   .object({
+    /** Registry link (Module 1). When set, the lab must exist and be active. */
+    labId: z.string().trim().min(1).max(100).optional(),
     labName: z
       .string()
       .trim()
@@ -425,16 +437,31 @@ export const createLabWorkSchema = z
       .trim()
       .min(1, "Enter the work instructions.")
       .max(5000, "Instructions are too long (5000 characters max)."),
+    /** Tooth number(s) this work relates to (e.g. "36", "11,12"). */
+    toothNumber: z
+      .string()
+      .trim()
+      .max(50, "Tooth number is too long (50 characters max).")
+      .optional(),
     /** Date the work was sent (clinic-local calendar date). */
     dateSent: dateKeySchema,
     /** Expected completion date (clinic-local calendar date, optional). */
     expectedDate: dateKeySchema.optional(),
+    /** Date the lab returned the sample — server flips status to RECEIVED. */
+    receivedOn: dateKeySchema.optional(),
     /** Agreed cost in integer paise (₹1 = 100 paise) — never a float. */
     costPaise: z
       .number()
       .int("Cost must be a whole number of paise.")
       .min(0, "Cost cannot be negative.")
       .max(100_000_000, "Cost is too large.")
+      .optional(),
+    /** Whether the CLINIC has paid the lab for this sample. */
+    paymentStatus: labPaymentStatusSchema.optional(),
+    notes: z
+      .string()
+      .trim()
+      .max(2000, "Notes are too long (2000 characters max).")
       .optional(),
   })
   .strict();
@@ -444,6 +471,12 @@ export type CreateLabWorkInput = z.infer<typeof createLabWorkSchema>;
 export const LAB_WORK_STATUSES = ["PENDING", "IN_PROGRESS", "COMPLETED"] as const;
 export const labWorkStatusSchema = z.enum(LAB_WORK_STATUSES);
 export type LabWorkStatusKey = z.infer<typeof labWorkStatusSchema>;
+
+/** Every status a sample can hold, including the server-derived RECEIVED
+ *  (set/cleared only through `receivedOn` — never posted directly). */
+export const LAB_SAMPLE_STATUSES = [...LAB_WORK_STATUSES, "RECEIVED"] as const;
+export const labSampleStatusSchema = z.enum(LAB_SAMPLE_STATUSES);
+export type LabSampleStatusKey = z.infer<typeof labSampleStatusSchema>;
 
 /**
  * PATCH /api/admin/lab-work/[id] — edit fields and/or advance the status.
@@ -459,6 +492,7 @@ export const updateLabWorkSchema = z
       .trim()
       .max(1000, "Note is too long (1000 characters max).")
       .optional(),
+    labId: z.string().trim().min(1).max(100).nullable().optional(),
     labName: z
       .string()
       .trim()
@@ -477,23 +511,46 @@ export const updateLabWorkSchema = z
       .min(1, "Enter the work instructions.")
       .max(5000, "Instructions are too long (5000 characters max).")
       .optional(),
+    toothNumber: z
+      .string()
+      .trim()
+      .max(50, "Tooth number is too long (50 characters max).")
+      .nullable()
+      .optional(),
+    dateSent: dateKeySchema.optional(),
     expectedDate: dateKeySchema.nullable().optional(),
+    /** Enter → status becomes RECEIVED; clear → reverts to PENDING.
+     *  The transition is server-enforced and appended to the history. */
+    receivedOn: dateKeySchema.nullable().optional(),
     costPaise: z
       .number()
       .int("Cost must be a whole number of paise.")
       .min(0, "Cost cannot be negative.")
       .max(100_000_000, "Cost is too large.")
       .optional(),
+    paymentStatus: labPaymentStatusSchema.optional(),
+    notes: z
+      .string()
+      .trim()
+      .max(2000, "Notes are too long (2000 characters max).")
+      .nullable()
+      .optional(),
   })
   .strict()
   .refine(
     (value) =>
       value.status !== undefined ||
+      value.labId !== undefined ||
       value.labName !== undefined ||
       value.labContact !== undefined ||
       value.instructions !== undefined ||
+      value.toothNumber !== undefined ||
+      value.dateSent !== undefined ||
       value.expectedDate !== undefined ||
-      value.costPaise !== undefined,
+      value.receivedOn !== undefined ||
+      value.costPaise !== undefined ||
+      value.paymentStatus !== undefined ||
+      value.notes !== undefined,
     "Provide at least one field to update.",
   );
 
@@ -711,6 +768,273 @@ export const updateReminderTemplateSchema = z
   );
 
 export type UpdateReminderTemplateInput = z.infer<typeof updateReminderTemplateSchema>;
+
+/* ------------------------------------------------------------------ *
+ * Modules 1–6 — laboratory management + advanced billing
+ * ------------------------------------------------------------------ */
+
+/** POST /api/admin/laboratories — register a lab (ADMIN). Duplicate names
+ *  are rejected case-insensitively by a raw unique index + a service check. */
+export const createLaboratorySchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, "Enter the laboratory name.")
+      .max(200, "Laboratory name is too long (200 characters max)."),
+    contact: z
+      .string()
+      .trim()
+      .max(200, "Contact is too long (200 characters max).")
+      .optional(),
+  })
+  .strict();
+
+export type CreateLaboratoryInput = z.infer<typeof createLaboratorySchema>;
+
+/** PATCH /api/admin/laboratories/[id] — rename / update contact / activate
+ *  / deactivate (ADMIN). Deactivated labs stay visible on history but
+ *  cannot receive new samples; labs are never silently deleted. */
+export const updateLaboratorySchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, "Enter the laboratory name.")
+      .max(200, "Laboratory name is too long (200 characters max).")
+      .optional(),
+    contact: z
+      .string()
+      .trim()
+      .max(200, "Contact is too long (200 characters max).")
+      .nullable()
+      .optional(),
+    active: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    (value) => value.name !== undefined || value.contact !== undefined || value.active !== undefined,
+    "Provide at least one field to update.",
+  );
+
+export type UpdateLaboratoryInput = z.infer<typeof updateLaboratorySchema>;
+
+/** Sort keys for the lab samples table (server-side, never client-trusted). */
+export const LAB_SAMPLE_SORTS = ["dateSent", "receivedOn", "patientName", "amount"] as const;
+export const labSampleSortSchema = z.enum(LAB_SAMPLE_SORTS);
+export type LabSampleSortKey = z.infer<typeof labSampleSortSchema>;
+
+/**
+ * Query for GET /api/admin/lab/samples — the registry table.
+ * `q` matches patient name OR sample id (LAB-2026-0001, case-insensitive);
+ * `labId`/`status` filter; `sent*` range filters dateSent, `received*`
+ * range filters receivedOn; sort + pagination; "clear" = omit every filter.
+ */
+export const adminLabSamplesQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1, "Page must be 1 or more.").max(10_000).optional(),
+    pageSize: z.coerce.number().int().min(1, "Page size must be 1–100.").max(100).optional(),
+    q: z.string().trim().max(100, "Search is too long.").optional(),
+    labId: z.string().trim().min(1).max(100).optional(),
+    status: labSampleStatusSchema.optional(),
+    sentFrom: dateKeySchema.optional(),
+    sentTo: dateKeySchema.optional(),
+    receivedFrom: dateKeySchema.optional(),
+    receivedTo: dateKeySchema.optional(),
+    sort: labSampleSortSchema.optional(),
+    dir: z.enum(["asc", "desc"]).optional(),
+  })
+  .refine((value) => !(value.sentFrom && value.sentTo) || value.sentFrom <= value.sentTo, {
+    message: "The sent range start must be on or before its end.",
+    path: ["sentFrom"],
+  })
+  .refine(
+    (value) => !(value.receivedFrom && value.receivedTo) || value.receivedFrom <= value.receivedTo,
+    { message: "The received range start must be on or before its end.", path: ["receivedFrom"] },
+  );
+
+export type AdminLabSamplesQuery = z.infer<typeof adminLabSamplesQuerySchema>;
+
+/** POST /api/admin/lab/samples — register a sample for a patient. */
+export const createLabSampleSchema = createLabWorkSchema.extend({
+  patientId: z.string().trim().min(1, "Choose a patient.").max(100),
+});
+
+export type CreateLabSampleInput = z.infer<typeof createLabSampleSchema>;
+
+/** POST /api/admin/lab/payments — an expense paid to a laboratory.
+ *  Immutable once created (no PATCH/DELETE endpoint exists). */
+export const createLaboratoryPaymentSchema = z
+  .object({
+    laboratoryId: z.string().trim().min(1, "Choose a laboratory.").max(100),
+    /** Date the money left the clinic (clinic-local calendar date). */
+    paidOn: dateKeySchema,
+    amountPaise: z
+      .number()
+      .int("Amount must be a whole number of paise.")
+      .min(1, "Amount must be greater than zero.")
+      .max(100_000_000, "Amount is too large."),
+    method: paymentMethodSchema,
+    reference: z
+      .string()
+      .trim()
+      .max(100, "Reference is too long (100 characters max).")
+      .optional(),
+    note: z.string().trim().max(1000, "Note is too long (1000 characters max).").optional(),
+  })
+  .strict();
+
+export type CreateLaboratoryPaymentInput = z.infer<typeof createLaboratoryPaymentSchema>;
+
+/** Query for GET /api/admin/lab/payments — the expense ledger. */
+export const adminLabPaymentsQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1, "Page must be 1 or more.").max(10_000).optional(),
+    pageSize: z.coerce.number().int().min(1, "Page size must be 1–100.").max(100).optional(),
+    laboratoryId: z.string().trim().min(1).max(100).optional(),
+    method: paymentMethodSchema.optional(),
+    from: dateKeySchema.optional(),
+    to: dateKeySchema.optional(),
+  })
+  .refine((value) => !(value.from && value.to) || value.from <= value.to, {
+    message: "The range start must be on or before the range end.",
+    path: ["from"],
+  });
+
+export type AdminLabPaymentsQuery = z.infer<typeof adminLabPaymentsQuerySchema>;
+
+/** Discount forms: PERCENT is stored in BASIS POINTS (1000 = 10%) so a
+ *  2.5% discount stays an integer; FIXED is paise. The server clamps the
+ *  resulting discount to [0, subtotal] — a grand total is never negative. */
+export const INVOICE_DISCOUNT_TYPES = ["NONE", "PERCENT", "FIXED"] as const;
+export const invoiceDiscountTypeSchema = z.enum(INVOICE_DISCOUNT_TYPES);
+export type InvoiceDiscountTypeKey = z.infer<typeof invoiceDiscountTypeSchema>;
+
+export const INVOICE_DISCOUNT_PERCENT_MAX_BPS = 10_000; // 100.00%
+
+/** One LAB line in the invoice wizard — the invoice-specific amount is
+ *  editable here and NEVER written back to the original lab cost. */
+export const labInvoiceLineSchema = z
+  .object({
+    labWorkId: z.string().trim().min(1).max(100),
+    quantity: z
+      .number()
+      .int("Quantity must be a whole number.")
+      .min(1, "Quantity must be at least 1.")
+      .max(10000, "Quantity is too large.")
+      .default(1),
+    unitPricePaise: z
+      .number()
+      .int("Unit price must be a whole number of paise.")
+      .min(0, "Unit price cannot be negative.")
+      .max(100_000_000, "Unit price is too large."),
+  })
+  .strict();
+
+export type LabInvoiceLineInput = z.infer<typeof labInvoiceLineSchema>;
+
+/**
+ * The invoice wizard payload — identical for Save-as-draft and Generate
+ * (both recompute every total SERVER-SIDE; no client-sent total exists).
+ *
+ *  Subtotal        = Σ(lab) + Σ(dentist)              (server)
+ *  Discount        = clamp(f(subtotal), 0, subtotal)   (server)
+ *  PreviousOutstanding = patient's other-invoice balance at save (server)
+ *  GrandTotal      = max(0, subtotal − discount) + previousOutstanding
+ *  Remaining       = GrandTotal − advance − recorded payments
+ */
+export const invoiceWizardSchema = z
+  .object({
+    patientId: z.string().trim().min(1, "Choose a patient.").max(100),
+    /** Issue date (clinic-local calendar date). */
+    invoiceDate: dateKeySchema,
+    /** Treating doctor — name + qualifications are snapshotted at save. */
+    doctorId: z.string().trim().min(1).max(100).optional(),
+    notes: z
+      .string()
+      .trim()
+      .max(5000, "Notes are too long (5000 characters max).")
+      .nullable()
+      .optional(),
+    discountType: invoiceDiscountTypeSchema.default("NONE"),
+    /** PERCENT → basis points (max 10000); FIXED → paise. */
+    discountValue: z
+      .number()
+      .int("Discount must be a whole number.")
+      .min(0, "Discount cannot be negative.")
+      .max(100_000_000, "Discount is too large.")
+      .default(0),
+    /** Advance already collected before/independent of recorded payments. */
+    advancePaise: z
+      .number()
+      .int("Advance must be a whole number of paise.")
+      .min(0, "Advance cannot be negative.")
+      .max(100_000_000, "Advance is too large.")
+      .default(0),
+    labItems: z.array(labInvoiceLineSchema).max(100, "Too many lab lines.").default([]),
+    dentistItems: z.array(invoiceLineSchema).max(100, "Too many charge lines.").default([]),
+  })
+  .strict()
+  .refine(
+    (value) => value.labItems.length + value.dentistItems.length >= 1,
+    "Add at least one line item.",
+  )
+  .refine(
+    (value) => value.discountType !== "PERCENT" || value.discountValue <= INVOICE_DISCOUNT_PERCENT_MAX_BPS,
+    "A percentage discount cannot exceed 100%.",
+  );
+
+export type InvoiceWizardInput = z.infer<typeof invoiceWizardSchema>;
+
+/** Sort keys for the invoice history table. */
+export const INVOICE_HISTORY_SORTS = ["invoiceDate", "invoiceNumber", "totalPaise", "patientName"] as const;
+export const invoiceHistorySortSchema = z.enum(INVOICE_HISTORY_SORTS);
+export type InvoiceHistorySortKey = z.infer<typeof invoiceHistorySortSchema>;
+
+export const INVOICE_STATUSES = ["DRAFT", "UNPAID", "PARTIALLY_PAID", "PAID", "VOID"] as const;
+export const invoiceStatusSchema = z.enum(INVOICE_STATUSES);
+export type InvoiceStatusFilterKey = z.infer<typeof invoiceStatusSchema>;
+
+/** Query for GET /api/admin/invoices — invoice history. `q` matches the
+ *  invoice number or the patient name; DRAFT rows are included here (they
+ *  are excluded from reports/outstanding only). */
+export const adminInvoiceHistoryQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1, "Page must be 1 or more.").max(10_000).optional(),
+    pageSize: z.coerce.number().int().min(1, "Page size must be 1–100.").max(100).optional(),
+    q: z.string().trim().max(100, "Search is too long.").optional(),
+    status: invoiceStatusSchema.optional(),
+    doctorId: z.string().trim().min(1).max(100).optional(),
+    from: dateKeySchema.optional(),
+    to: dateKeySchema.optional(),
+    sort: invoiceHistorySortSchema.optional(),
+    dir: z.enum(["asc", "desc"]).optional(),
+  })
+  .refine((value) => !(value.from && value.to) || value.from <= value.to, {
+    message: "The range start must be on or before the range end.",
+    path: ["from"],
+  });
+
+export type AdminInvoiceHistoryQuery = z.infer<typeof adminInvoiceHistoryQuerySchema>;
+
+/** Query for GET /api/admin/invoices/eligible-lab-work — unbilled samples
+ *  for one patient (already-billed ones are excluded server-side).
+ *  `invoiceId` = the draft being edited: its own claims count as eligible
+ *  (with their saved quantity/price) instead of "already invoiced". */
+export const eligibleLabWorkQuerySchema = z
+  .object({
+    patientId: z.string().trim().min(1, "Choose a patient.").max(100),
+    invoiceId: z.string().trim().min(1).max(100).optional(),
+  })
+  .strict();
+
+export type EligibleLabWorkQuery = z.infer<typeof eligibleLabWorkQuerySchema>;
+
+/** POST /api/admin/invoices/[id]/share — mint a signed, expiring
+ *  click-to-chat link. No body. Consent is checked SERVER-SIDE. */
+export const shareInvoiceSchema = z.object({}).strict().optional();
+
+export type ShareInvoiceInput = z.infer<typeof shareInvoiceSchema>;
 
 /* ------------------------------------------------------------------ *
  * Helpers

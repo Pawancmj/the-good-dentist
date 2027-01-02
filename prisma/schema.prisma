@@ -169,6 +169,8 @@ model Doctor {
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
   appointments    Appointment[]
+  /// Invoices where this doctor was the treating dentist (Module 2).
+  invoices        Invoice[]
 }
 
 /**
@@ -277,6 +279,8 @@ model Staff {
   invoices       Invoice[]             @relation("InvoiceAuthor")
   /// Payments recorded (Phase D).
   payments       Payment[]             @relation("PaymentActor")
+  /// Laboratory payments recorded (Module 1 — lab expenses).
+  laboratoryPayments LaboratoryPayment[] @relation("LabPaymentActor")
 }
 
 enum StaffRole {
@@ -457,42 +461,129 @@ model R2KeyRegistry {
 
 /**
  * ------------------------------------------------------------------ *
- * Phase C — laboratory work orders (per patient)
+ * Laboratory registry (Module 1) + Phase C lab work orders
  * ------------------------------------------------------------------
+ * `Laboratory` is the managed list of external laboratories. Names are
+ * unique CASE-INSENSITIVELY — enforced by a raw `UNIQUE INDEX ON
+ * lower(name)` in the migration (Prisma PSL cannot express functional
+ * indexes) with a service-level check as the friendly first line.
+ * Labs are never hard-deleted once they carry samples or payments —
+ * deactivation is the supported path (DELETE returns 409 otherwise).
+ *
+ * `LabWork` keeps `labName` as a display/legacy snapshot and links to
+ * the registry through `labId` (nullable so pre-registry rows still
+ * render). Invoice items snapshot the lab name again at billing time so
+ * a later rename can never rewrite a historical invoice.
  */
+
+model Laboratory {
+  id        String   @id @default(cuid())
+  /// Display name — unique case-insensitively (raw index in migration).
+  name      String
+  /// Free-text lab contact (phone and/or email), optional.
+  contact   String?
+  /// Deactivated labs stay visible on history but cannot receive new samples.
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  labWorks  LabWork[]
+  payments  LaboratoryPayment[]
+
+  @@index([active, name])
+}
+
+/// Payments made TO a laboratory (clinic expenses) — completely separate
+/// from patient invoice payments (`Payment`). Immutable once created:
+/// corrections are append-only audit rows, never edits. Exact-duplicate
+/// entries (same lab, date, amount, method, reference) are blocked by a
+/// raw unique index in the migration.
+model LaboratoryPayment {
+  id           String       @id @default(cuid())
+  laboratory   Laboratory   @relation(fields: [laboratoryId], references: [id], onDelete: Restrict)
+  laboratoryId String
+  /// Date the money left the clinic (clinic-local calendar date).
+  paidOn       DateTime     @db.Date
+  amountPaise  Int
+  method       PaymentMethod
+  /// Bank/UPI/cheque reference — dedupe key together with the amount.
+  reference    String?
+  note         String?
+  /// Payer/author (null when the staff account was deleted).
+  createdBy    String?
+  actor        Staff?       @relation("LabPaymentActor", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdAt    DateTime     @default(now())
+
+  @@index([laboratoryId, paidOn])
+  @@index([paidOn])
+}
+
+/// Per-year SAMPLE id counter (LAB-2026-0001 …) — allocated inside the
+/// create transaction exactly like InvoiceCounter, with the unique
+/// constraint as the concurrency backstop.
+model LabSampleCounter {
+  year Int @id
+  next Int @default(1)
+}
 
 model LabWork {
   id            String                @id @default(cuid())
   patient       Patient               @relation(fields: [patientId], references: [id], onDelete: Cascade)
   patientId     String
-  /// Lab / supplier name.
+  /// Server-generated unique sample id (LAB-YYYY-NNNN). NOT a table
+  /// column in the UI — shown in dialogs/search only.
+  sampleId      String                @unique
+  /// Registry link (null for pre-registry rows; `labName` still renders).
+  lab           Laboratory?           @relation(fields: [labId], references: [id], onDelete: Restrict)
+  labId         String?
+  /// Lab / supplier name snapshot at creation (legacy display + fallback).
   labName       String
   /// Free-text lab contact (phone and/or email).
   labContact    String?
   /// Prescription / work instructions sent to the lab.
   instructions  String
+  /// Tooth number(s) this work relates to (e.g. "36", "11,12").
+  toothNumber   String?
   /// Date the work was sent to the lab (clinic-local calendar date).
   dateSent      DateTime              @db.Date
   /// Expected completion date (clinic-local calendar date, optional).
   expectedDate  DateTime?             @db.Date
+  /// Date the lab returned the sample — setting it flips status to
+  /// RECEIVED, clearing it reverts to PENDING (server-enforced).
+  receivedOn    DateTime?             @db.Date
   /// Agreed cost in integer paise (server-computed lines; never floats).
   costPaise     Int                   @default(0)
+  /// Whether the CLINIC has paid the lab for this sample (manual flag;
+  /// the LaboratoryPayment ledger records the actual money).
+  paymentStatus LabPaymentStatus      @default(UNPAID)
   status        LabWorkStatus         @default(PENDING)
+  /// Free-form notes captured with the sample.
+  notes         String?
   /// Author (null when the staff account was deleted — row is retained).
   createdBy     String?
   author        Staff?                @relation("LabWorkAuthor", fields: [createdBy], references: [id], onDelete: SetNull)
   createdAt     DateTime              @default(now())
   updatedAt     DateTime              @updatedAt
   statusHistory LabWorkStatusChange[]
+  invoiceItems  InvoiceItem[]
 
   @@index([patientId, dateSent])
   @@index([status])
+  @@index([labId, dateSent])
+  @@index([dateSent])
+  @@index([receivedOn])
 }
 
 enum LabWorkStatus {
   PENDING
   IN_PROGRESS
   COMPLETED
+  /// Set automatically when `receivedOn` is entered.
+  RECEIVED
+}
+
+enum LabPaymentStatus {
+  UNPAID
+  PAID
 }
 
 /// Append-only status history — the current status never hides its past.
@@ -525,16 +616,36 @@ model LabWorkStatusChange {
 
 model Invoice {
   /// Human-facing number, globally unique (TGD-2026-0001 …).
-  invoiceNumber String        @unique
+  /// NULL while the invoice is a DRAFT — allocated by `generate`.
+  invoiceNumber String?       @unique
   id            String        @id @default(cuid())
   patient       Patient       @relation(fields: [patientId], references: [id], onDelete: Restrict)
   patientId     String
   invoiceDate   DateTime      @db.Date
+  /// Treating doctor snapshot at generation (name + qualifications are
+  /// copied so a later doctor edit can never rewrite history).
+  doctorId      String?
+  doctor        Doctor?       @relation(fields: [doctorId], references: [id], onDelete: SetNull)
+  doctorName    String?
+  doctorQualifications String?
   /// Server-computed sum of line items (paise). NEVER taken from input.
+  subtotalPaise Int           @default(0)
+  /// Server-computed discount applied to the subtotal (paise).
+  discountPaise Int           @default(0)
+  /// Previous outstanding balance carried into this invoice (paise).
+  previousOutstandingPaise Int @default(0)
+  /// Advance payment deducted at generation (paise).
+  advancePaise  Int           @default(0)
+  /// Server-computed: max(0, subtotal − discount) + previous outstanding.
+  /// This is the payable amount; kept as `totalPaise` for continuity.
   totalPaise    Int           @default(0)
   /// Server-computed sum of non-voided payments (paise).
   paidPaise     Int           @default(0)
-  status        InvoiceStatus @default(UNPAID)
+  discountType  InvoiceDiscountType @default(NONE)
+  /// Discount value as entered: PERCENT → basis points (1000 = 10%),
+  /// FIXED → paise. Converted/clamped server-side.
+  discountValue Int           @default(0)
+  status        InvoiceStatus @default(DRAFT)
   notes         String?
   createdBy     String?
   author        Staff?        @relation("InvoiceAuthor", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -546,25 +657,53 @@ model Invoice {
   @@index([patientId, invoiceDate])
   @@index([status])
   @@index([invoiceDate])
+  @@index([doctorId, invoiceDate])
 }
 
 enum InvoiceStatus {
+  /// Saved from the wizard but not generated — no number yet, excluded
+  /// from reports and cannot receive payments.
+  DRAFT
   UNPAID
   PARTIALLY_PAID
   PAID
   VOID
 }
 
+enum InvoiceDiscountType {
+  NONE
+  PERCENT
+  FIXED
+}
+
 model InvoiceItem {
-  id             String  @id @default(cuid())
-  invoice        Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  id             String        @id @default(cuid())
+  invoice        Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
   invoiceId      String
+  /// Which section the line belongs to on the PDF / wizard.
+  kind           InvoiceItemKind @default(DENTIST)
+  /// For LAB lines: the lab work being billed (SetNull keeps the invoice
+  /// intact if the lab order is ever removed; the snapshot below is the
+  /// authoritative record for billing). UNIQUE — one sample can appear on
+  /// at most one invoice (partial invoicing = some samples selected, the
+  /// rest untouched). VOID severs this link so the sample becomes
+  /// billable again; the snapshots above are never altered.
+  labWork        LabWork?      @relation(fields: [labWorkId], references: [id], onDelete: SetNull)
+  labWorkId      String?       @unique
+  /// Immutable snapshots taken at invoice generation.
+  toothNumber    String?
+  labName        String?
   description    String
-  quantity       Int     @default(1)
+  quantity       Int           @default(1)
   unitPricePaise Int
   /// quantity × unitPricePaise — computed server-side on write.
   amountPaise    Int
-  sortOrder      Int     @default(0)
+  sortOrder      Int           @default(0)
+}
+
+enum InvoiceItemKind {
+  LAB
+  DENTIST
 }
 
 model Payment {

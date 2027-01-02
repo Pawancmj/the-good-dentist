@@ -780,11 +780,16 @@ export function requestImageUrls(
  * ------------------------------------------------------------------ */
 
 export type LabWorkStatusKey = "PENDING" | "IN_PROGRESS" | "COMPLETED";
+/** Whether the CLINIC has paid the lab for this sample (Module 1). */
+export type LabPaymentStatusKey = "UNPAID" | "PAID";
+/** Every status a sample can hold — RECEIVED is server-derived from
+ *  `receivedOn` (enter the date → RECEIVED, clear it → back to PENDING). */
+export type LabSampleStatusKey = LabWorkStatusKey | "RECEIVED";
 
 export type AdminLabWorkStatusChange = {
   id: string;
-  from: LabWorkStatusKey | null;
-  to: LabWorkStatusKey;
+  from: LabSampleStatusKey | null;
+  to: LabSampleStatusKey;
   note: string | null;
   actor: string | null;
   createdAt: string;
@@ -792,17 +797,26 @@ export type AdminLabWorkStatusChange = {
 
 export type AdminLabWorkItem = {
   id: string;
+  /** Server-generated unique sample id (LAB-2026-0001). */
+  sampleId: string;
   patientId: string;
   patientName: string;
+  /** Registry link — null for pre-registry rows (`labName` still renders). */
+  labId: string | null;
   labName: string;
+  labActive: boolean | null;
   labContact: string | null;
   instructions: string;
+  toothNumber: string | null;
   /** `YYYY-MM-DD` (clinic-local calendar date). */
   dateSent: string;
   expectedDate: string | null;
-  /** Integer paise (₹1 = 100 paise). */
+  /** `YYYY-MM-DD` — presence ⇔ status RECEIVED (server-enforced). */
+  receivedOn: string | null;
   costPaise: number;
-  status: LabWorkStatusKey;
+  paymentStatus: LabPaymentStatusKey;
+  status: LabSampleStatusKey;
+  notes: string | null;
   author: string | null;
   createdAt: string;
   updatedAt: string;
@@ -811,22 +825,37 @@ export type AdminLabWorkItem = {
 };
 
 export type LabWorkCreateInput = {
+  /** Registry link (Module 1) — when set, `labName` is re-read server-side. */
+  labId?: string;
   labName: string;
   labContact?: string;
   instructions: string;
+  /** Tooth number(s) this work relates to (e.g. "36", "11,12"). */
+  toothNumber?: string;
   dateSent: string;
   expectedDate?: string;
+  /** Enter → server flips status to RECEIVED; omitted → PENDING. */
+  receivedOn?: string;
   costPaise?: number;
+  paymentStatus?: LabPaymentStatusKey;
+  notes?: string;
 };
 
 export type LabWorkUpdateInput = {
   status?: LabWorkStatusKey;
   statusNote?: string;
+  labId?: string | null;
   labName?: string;
   labContact?: string | null;
   instructions?: string;
+  toothNumber?: string | null;
+  dateSent?: string;
   expectedDate?: string | null;
+  /** Enter → RECEIVED, clear (`null`) → PENDING (server-enforced). */
+  receivedOn?: string | null;
   costPaise?: number;
+  paymentStatus?: LabPaymentStatusKey;
+  notes?: string | null;
 };
 
 /** Lab work orders for one patient (ADMIN), newest sent first. */
@@ -880,12 +909,19 @@ export function updateLabWorkOrder(
  * Invoices & payments (Phase D)
  * ------------------------------------------------------------------ */
 
-export type InvoiceStatusKey = "UNPAID" | "PARTIALLY_PAID" | "PAID" | "VOID";
+export type InvoiceStatusKey = "DRAFT" | "UNPAID" | "PARTIALLY_PAID" | "PAID" | "VOID";
 export type PaymentMethodKey = "CASH" | "UPI" | "CARD" | "BANK_TRANSFER" | "OTHER";
 export type PaymentKindKey = "PAYMENT" | "CORRECTION";
+export type InvoiceItemKindKey = "LAB" | "DENTIST";
+export type InvoiceDiscountTypeKey = "NONE" | "PERCENT" | "FIXED";
 
 export type AdminInvoiceLine = {
   id: string;
+  kind: InvoiceItemKindKey;
+  /** LAB lines: the sample this charge bills (null once VOID-severed). */
+  labWorkId: string | null;
+  toothNumber: string | null;
+  labName: string | null;
   description: string;
   quantity: number;
   unitPricePaise: number;
@@ -910,12 +946,28 @@ export type AdminInvoicePayment = {
 export type AdminInvoiceDetail = {
   id: string;
   invoiceNumber: string;
+  patientId: string;
+  patientName: string;
+  patientPhone: string;
   /** `YYYY-MM-DD`. */
   invoiceDate: string;
+  /** Σ line items (paise) — server-computed. */
+  subtotalPaise: number;
+  discountPaise: number;
+  discountType: InvoiceDiscountTypeKey;
+  /** PERCENT → basis points (10000 = 100%); FIXED → paise. */
+  discountValue: number;
+  previousOutstandingPaise: number;
+  advancePaise: number;
+  /** Grand total = max(0, subtotal − discount) + previous outstanding. */
   totalPaise: number;
   paidPaise: number;
+  /** Remaining = max(0, grand total − advance − recorded payments). */
   balancePaise: number;
   status: InvoiceStatusKey;
+  doctorId: string | null;
+  doctorName: string | null;
+  doctorQualifications: string | null;
   notes: string | null;
   author: string | null;
   createdAt: string;
@@ -1047,4 +1099,472 @@ export function fetchClinicReport(
     cache: "no-store",
     ...(signal ? { signal } : {}),
   }).then((body) => body.report);
+}
+
+/* ------------------------------------------------------------------ *
+ * Laboratory registry (Module 1)
+ * ------------------------------------------------------------------ */
+
+export type AdminLaboratory = {
+  id: string;
+  name: string;
+  contact: string | null;
+  active: boolean;
+  /** Samples ever sent to this lab (delete guard + registry badges). */
+  sampleCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type LaboratoryCreateInput = { name: string; contact?: string };
+export type LaboratoryUpdateInput = { name?: string; contact?: string | null; active?: boolean };
+
+/** Registry — active labs first, then alphabetical, each with sample count. */
+export function fetchLaboratories(signal?: AbortSignal): Promise<AdminLaboratory[]> {
+  return requestJson<{ laboratories: AdminLaboratory[] }>("/api/admin/laboratories", {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+    ...(signal ? { signal } : {}),
+  }).then((body) => body.laboratories);
+}
+
+/** Register a lab (ADMIN, audited). Duplicate names → ApiClientError CONFLICT. */
+export function createLaboratory(input: LaboratoryCreateInput): Promise<AdminLaboratory> {
+  return requestJson<{ laboratory: AdminLaboratory }>("/api/admin/laboratories", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(input),
+    cache: "no-store",
+  }).then((body) => body.laboratory);
+}
+
+/** Rename / update contact / activate / deactivate (ADMIN, audited). */
+export function updateLaboratory(
+  id: string,
+  patch: LaboratoryUpdateInput,
+): Promise<AdminLaboratory> {
+  return requestJson<{ laboratory: AdminLaboratory }>(
+    `/api/admin/laboratories/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(patch),
+      cache: "no-store",
+    },
+  ).then((body) => body.laboratory);
+}
+
+/** Delete an UNUSED lab only — samples/payments → ApiClientError CONFLICT
+ *  ("Deactivate it instead."). */
+export function deleteLaboratory(id: string): Promise<{ ok: true }> {
+  return requestJson<{ ok: true }>(`/api/admin/laboratories/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: { accept: "application/json" },
+    cache: "no-store",
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ * Lab dashboard (Module 1)
+ * ------------------------------------------------------------------ */
+
+export type AdminLabDashboardLab = {
+  labId: string | null;
+  labName: string;
+  active: boolean | null;
+  total: number;
+  pending: number;
+  received: number;
+  /** Σ costPaise of this lab's samples (what the work was billed at). */
+  sampleCostPaise: number;
+  /** Σ LaboratoryPayment rows for this lab (money actually paid out). */
+  expensesPaise: number;
+};
+
+export type AdminLabDashboard = {
+  totalSamples: number;
+  pendingSamples: number;
+  receivedSamples: number;
+  /** Σ LaboratoryPayment.amountPaise — clinic expenses toward labs. */
+  totalExpensesPaise: number;
+  /** Σ costPaise of samples whose clinic-side payment flag is UNPAID. */
+  unpaidToLabsPaise: number;
+  labs: AdminLabDashboardLab[];
+};
+
+/** Dashboard aggregates — every number computed from real DB rows. */
+export function fetchLabDashboard(signal?: AbortSignal): Promise<AdminLabDashboard> {
+  return requestJson<{ dashboard: AdminLabDashboard }>("/api/admin/lab/dashboard", {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+    ...(signal ? { signal } : {}),
+  }).then((body) => body.dashboard);
+}
+
+/* ------------------------------------------------------------------ *
+ * Lab samples (Module 1)
+ * ------------------------------------------------------------------ */
+
+export type LabSampleSortKey = "dateSent" | "receivedOn" | "patientName" | "amount";
+
+export type AdminLabSamplesParams = {
+  page?: number;
+  pageSize?: number;
+  /** Patient name OR sample id (LAB-2026-0001), case-insensitive. */
+  q?: string;
+  labId?: string;
+  status?: LabSampleStatusKey;
+  /** Inclusive `dateSent` range. */
+  sentFrom?: string;
+  sentTo?: string;
+  /** Inclusive `receivedOn` range. */
+  receivedFrom?: string;
+  receivedTo?: string;
+  sort?: LabSampleSortKey;
+  dir?: "asc" | "desc";
+};
+
+export type AdminLabSamplesResult = {
+  samples: AdminLabWorkItem[];
+  pagination: { page: number; pageSize: number; total: number; totalPages: number };
+};
+
+/** Server-side sample registry list (search / filters / sort / paging). */
+export function fetchLabSamples(
+  params: AdminLabSamplesParams = {},
+  signal?: AbortSignal,
+): Promise<AdminLabSamplesResult> {
+  const search = toQueryString(params as Record<string, string | number | undefined>);
+  return requestJson<AdminLabSamplesResult>(`/api/admin/lab/samples?${search.toString()}`, {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+    ...(signal ? { signal } : {}),
+  });
+}
+
+export type LabSampleCreateInput = LabWorkCreateInput & { patientId: string };
+
+/** Register a sample (ADMIN, audited) — the server allocates the unique
+ *  LAB-YYYY-NNNN id in the create transaction. */
+export function createLabSample(input: LabSampleCreateInput): Promise<AdminLabWorkItem> {
+  return requestJson<{ sample: AdminLabWorkItem }>("/api/admin/lab/samples", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(input),
+    cache: "no-store",
+  }).then((body) => body.sample);
+}
+
+/** Edit a sample (PATCH /api/admin/lab-work/[id]) — receiving date drives
+ *  the RECEIVED/PENDING status server-side. */
+export function updateLabSample(
+  id: string,
+  patch: LabWorkUpdateInput,
+): Promise<AdminLabWorkItem> {
+  return requestJson<{ labWork: AdminLabWorkItem }>(
+    `/api/admin/lab-work/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(patch),
+      cache: "no-store",
+    },
+  ).then((body) => body.labWork);
+}
+
+/* ------------------------------------------------------------------ *
+ * Lab expenses (Module 1) — immutable, separate from patient payments
+ * ------------------------------------------------------------------ */
+
+export type AdminLabPayment = {
+  id: string;
+  laboratoryId: string;
+  laboratoryName: string;
+  /** `YYYY-MM-DD` (clinic-local date money left the clinic). */
+  paidOn: string;
+  amountPaise: number;
+  method: PaymentMethodKey;
+  reference: string | null;
+  note: string | null;
+  actor: string | null;
+  createdAt: string;
+};
+
+export type AdminLabPaymentsParams = {
+  page?: number;
+  pageSize?: number;
+  laboratoryId?: string;
+  method?: PaymentMethodKey;
+  /** Inclusive `paidOn` range. */
+  from?: string;
+  to?: string;
+};
+
+export type AdminLabPaymentsResult = {
+  payments: AdminLabPayment[];
+  /** Sum of the FILTERED set (paise) — the ledger footer. */
+  totalPaise: number;
+  pagination: { page: number; pageSize: number; total: number; totalPages: number };
+};
+
+export function fetchLabPayments(
+  params: AdminLabPaymentsParams = {},
+  signal?: AbortSignal,
+): Promise<AdminLabPaymentsResult> {
+  const search = toQueryString(params as Record<string, string | number | undefined>);
+  return requestJson<AdminLabPaymentsResult>(`/api/admin/lab/payments?${search.toString()}`, {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+    ...(signal ? { signal } : {}),
+  });
+}
+
+export type LabPaymentCreateInput = {
+  laboratoryId: string;
+  paidOn: string;
+  amountPaise: number;
+  method: PaymentMethodKey;
+  reference?: string;
+  note?: string;
+};
+
+/** Record an expense (ADMIN, audited). Exact duplicates → CONFLICT;
+ *  rows are immutable (no edit/delete endpoint exists). */
+export function createLabPayment(input: LabPaymentCreateInput): Promise<AdminLabPayment> {
+  return requestJson<{ payment: AdminLabPayment }>("/api/admin/lab/payments", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(input),
+    cache: "no-store",
+  }).then((body) => body.payment);
+}
+
+/* ------------------------------------------------------------------ *
+ * Invoice wizard options (Modules 2–4)
+ * ------------------------------------------------------------------ */
+
+export type InvoiceDoctorOption = {
+  id: string;
+  name: string;
+  qualifications: string[];
+};
+
+/** Active clinicians for the wizard's treating-doctor step. */
+export function fetchInvoiceDoctors(signal?: AbortSignal): Promise<InvoiceDoctorOption[]> {
+  return requestJson<{ doctors: InvoiceDoctorOption[] }>("/api/admin/doctors", {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+    ...(signal ? { signal } : {}),
+  }).then((body) => body.doctors);
+}
+
+/** An unbilled sample shown in the wizard's lab-charges step. */
+export type EligibleLabSample = {
+  labWorkId: string;
+  sampleId: string;
+  instructions: string;
+  toothNumber: string | null;
+  labName: string;
+  /** `YYYY-MM-DD` */
+  dateSent: string;
+  receivedOn: string | null;
+  costPaise: number;
+  status: LabSampleStatusKey;
+  /** Set when already selected on the invoice being edited. */
+  selected: { itemId: string; quantity: number; unitPricePaise: number } | null;
+};
+
+/** A sample already billed by ANOTHER invoice (the "already invoiced" badge). */
+export type AlreadyInvoicedLabSample = {
+  labWorkId: string;
+  sampleId: string;
+  instructions: string;
+  toothNumber: string | null;
+  labName: string;
+  costPaise: number;
+  invoiceId: string;
+  invoiceNumber: string;
+  invoiceStatus: InvoiceStatusKey;
+  quantity: number;
+  unitPricePaise: number;
+  amountPaise: number;
+};
+
+export type EligibleLabWorkResult = {
+  eligible: EligibleLabSample[];
+  invoiced: AlreadyInvoicedLabSample[];
+};
+
+/** Wizard step 3 — billable vs already-invoiced samples for one patient.
+ *  `invoiceId` = the draft being edited (its own claims count as eligible). */
+export function fetchEligibleLabWork(
+  patientId: string,
+  invoiceId?: string,
+  signal?: AbortSignal,
+): Promise<EligibleLabWorkResult> {
+  const search = toQueryString({ patientId, invoiceId });
+  return requestJson<EligibleLabWorkResult>(
+    `/api/admin/invoices/eligible-lab-work?${search.toString()}`,
+    {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+      ...(signal ? { signal } : {}),
+    },
+  );
+}
+
+/** The wizard payload — identical for Save-as-draft and Generate.
+ *  Every total is recomputed SERVER-SIDE; no client-sent total exists. */
+export type InvoiceWizardPayload = {
+  patientId: string;
+  /** `YYYY-MM-DD` */
+  invoiceDate: string;
+  doctorId?: string;
+  notes?: string | null;
+  discountType: InvoiceDiscountTypeKey;
+  /** PERCENT → basis points (max 10000); FIXED → paise. */
+  discountValue: number;
+  /** Advance already collected before/independent of recorded payments. */
+  advancePaise: number;
+  labItems: Array<{ labWorkId: string; quantity: number; unitPricePaise: number }>;
+  dentistItems: InvoiceLineInput[];
+};
+
+/** Save as draft (Module 3) — reserves the TGD-YYYY-NNNN number. */
+export function createDraftInvoice(payload: InvoiceWizardPayload): Promise<AdminInvoiceDetail> {
+  return requestJson<{ invoice: AdminInvoiceDetail }>("/api/admin/invoices", {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(payload),
+    cache: "no-store",
+  }).then((body) => body.invoice);
+}
+
+/** Generate (finalise) a draft — DRAFT → UNPAID, totals recomputed. */
+export function generateDraftInvoice(
+  id: string,
+  payload: InvoiceWizardPayload,
+): Promise<AdminInvoiceDetail> {
+  return requestJson<{ invoice: AdminInvoiceDetail }>(
+    `/api/admin/invoices/${encodeURIComponent(id)}/generate`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+    },
+  ).then((body) => body.invoice);
+}
+
+/* ------------------------------------------------------------------ *
+ * Invoice history (Module 6)
+ * ------------------------------------------------------------------ */
+
+export type AdminInvoiceHistoryRow = {
+  id: string;
+  invoiceNumber: string;
+  patientName: string;
+  /** `YYYY-MM-DD` */
+  invoiceDate: string;
+  doctorName: string | null;
+  subtotalPaise: number;
+  totalPaise: number;
+  paidPaise: number;
+  balancePaise: number;
+  status: InvoiceStatusKey;
+  createdAt: string;
+};
+
+export type AdminInvoiceHistoryParams = {
+  page?: number;
+  pageSize?: number;
+  /** Invoice number OR patient name, case-insensitive. */
+  q?: string;
+  status?: InvoiceStatusKey;
+  doctorId?: string;
+  /** Inclusive invoice-date range. */
+  from?: string;
+  to?: string;
+  sort?: "invoiceDate" | "invoiceNumber" | "totalPaise" | "patientName";
+  dir?: "asc" | "desc";
+};
+
+export type AdminInvoiceHistoryResult = {
+  invoices: AdminInvoiceHistoryRow[];
+  pagination: { page: number; pageSize: number; total: number; totalPages: number };
+};
+
+export function fetchInvoiceHistory(
+  params: AdminInvoiceHistoryParams = {},
+  signal?: AbortSignal,
+): Promise<AdminInvoiceHistoryResult> {
+  const search = toQueryString(params as Record<string, string | number | undefined>);
+  return requestJson<AdminInvoiceHistoryResult>(`/api/admin/invoices?${search.toString()}`, {
+    headers: { accept: "application/json" },
+    cache: "no-store",
+    ...(signal ? { signal } : {}),
+  });
+}
+
+/* ------------------------------------------------------------------ *
+ * WhatsApp sharing (Module 5) — signed, expiring click-to-chat link
+ * ------------------------------------------------------------------ */
+
+export type InvoiceShareResult = {
+  /** Signed, expiring link to the patient-facing invoice page. */
+  url: string;
+  /** click-to-chat URL with the pre-filled message (opens WhatsApp). */
+  waUrl: string;
+  message: string;
+  expiresAt: string;
+};
+
+/** Mint a share link (ADMIN). Consent is enforced SERVER-SIDE; the
+ *  response never claims delivery — WhatsApp opens with the text
+ *  pre-filled and sending is the staff member's action. */
+export function shareInvoiceLink(id: string): Promise<InvoiceShareResult> {
+  return requestJson<InvoiceShareResult>(
+    `/api/admin/invoices/${encodeURIComponent(id)}/share`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: "{}",
+      cache: "no-store",
+    },
+  );
+}
+
+/** Session-authenticated PDF URL (opens in a new tab / downloads). */
+export function invoicePdfUrl(id: string): string {
+  return `/api/admin/invoices/${encodeURIComponent(id)}/pdf`;
+}
+
+/** One invoice with items + payments (ADMIN) — detail dialogs and the
+ *  draft-edit wizard read the authoritative server state from here. */
+export function fetchAdminInvoice(id: string, signal?: AbortSignal): Promise<AdminInvoiceDetail> {
+  return requestJson<{ invoice: AdminInvoiceDetail }>(
+    `/api/admin/invoices/${encodeURIComponent(id)}`,
+    {
+      headers: { accept: "application/json" },
+      cache: "no-store",
+      ...(signal ? { signal } : {}),
+    },
+  ).then((body) => body.invoice);
+}
+
+/** Save changes to an EXISTING draft — stays DRAFT, totals recomputed
+ *  server-side, items replaced atomically, number unchanged. */
+export function saveDraftInvoice(
+  id: string,
+  payload: InvoiceWizardPayload,
+): Promise<AdminInvoiceDetail> {
+  return requestJson<{ invoice: AdminInvoiceDetail }>(
+    `/api/admin/invoices/${encodeURIComponent(id)}/draft`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(payload),
+      cache: "no-store",
+    },
+  ).then((body) => body.invoice);
 }
